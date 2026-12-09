@@ -218,6 +218,9 @@ window.__ModuleLoader__.load({
 			fieldHujia: '护甲数',
 			autoInstall: '生成后自动安装到无名杀',
 			autoInstallHint: '生成成功后写进上面识别到的无名杀目录。',
+			ctxSize: '上下文 ≈ {tokens} tokens',
+			ctxCompress: '压缩上下文',
+			ctxCompressHint: '压缩会去掉参考示例与代码注释、只要求模型输出改动过的文件，用来避免「输出被截断（达到输出上限）」。',
 			autoInstallNeedRoot: '先选择无名杀目录，才能自动安装。',
 
 			sexMale: '男',
@@ -465,6 +468,9 @@ window.__ModuleLoader__.load({
 			fieldHujia: 'Armor',
 			autoInstall: 'Install into Noname after generating',
 			autoInstallHint: 'Writes into the Noname folder detected above once generation succeeds.',
+			ctxSize: 'Context ≈ {tokens} tokens',
+			ctxCompress: 'Compress context',
+			ctxCompressHint: 'Compression drops the reference examples and code comments and asks only for the files that changed, which avoids "output truncated (hit the output limit)".',
 			autoInstallNeedRoot: 'Pick the Noname folder first to enable auto install.',
 
 			sexMale: 'Male',
@@ -2231,6 +2237,20 @@ window.__ModuleLoader__.load({
 						t('autoInstall'),
 					),
 					autoInstallReady ? null : span('nn-fieldHint', null, t('autoInstallNeedRoot')),
+					props.ctxSize === null || props.ctxSize === undefined
+						? null
+						: span('nn-fieldHint', { title: t('ctxCompressHint') }, t('ctxSize', { tokens: asNumber(props.ctxSize.tokens, 0) })),
+					btn(
+						'nn-btn nn-btnToggle',
+						{
+							role: 'switch',
+							'aria-checked': props.compress === true,
+							'aria-label': t('ctxCompress'),
+							title: t('ctxCompressHint'),
+							onClick: () => props.onToggleCompress(props.compress !== true),
+						},
+						t('ctxCompress'),
+					),
 					btn('nn-btn nn-btnGhost nn-btnMid nn-formActionsEnd', { disabled: busy, onClick: props.onClear }, t('formClear')),
 				),
 			);
@@ -2251,9 +2271,30 @@ window.__ModuleLoader__.load({
 			const [hint, setHint] = React.useState('');
 			const [autoInstall, setAutoInstall] = React.useState(false);
 			const [overwrite, setOverwrite] = React.useState(false);
+			/** Size of the prompt this optimization would send, measured by the Host. */
+			const [ctx, setCtx] = React.useState(null);
+			const [compress, setCompress] = React.useState(false);
 			const version = recordVersion(record);
 			const installReady = props.rootReady === true;
 			const busy = props.busy === true;
+			const measureId = asText(record.id, '');
+			React.useEffect(() => {
+				if (measureId === '') return undefined;
+				const controller = new AbortController();
+				const timer = setTimeout(() => {
+					void api('/context', {
+						body: { id: measureId, hint, compress },
+						timeout: 20000,
+						signal: controller.signal,
+					})
+						.then((out) => setCtx(asMap(out)))
+						.catch(() => setCtx(null));
+				}, 500);
+				return () => {
+					clearTimeout(timer);
+					controller.abort();
+				};
+			}, [measureId, hint, compress]);
 			return div(
 				'nn-opt',
 				null,
@@ -2312,6 +2353,29 @@ window.__ModuleLoader__.load({
 					'nn-optActions',
 					null,
 					btn(
+						'nn-switchBtn',
+						{
+							role: 'switch',
+							'aria-checked': compress === true,
+							'aria-label': t('ctxCompress'),
+							title: t('ctxCompressHint'),
+							onClick: () => setCompress(compress !== true),
+						},
+						span('nn-switchTrack', null, span('nn-switchKnob')),
+						span(null, null, t('ctxCompress')),
+					),
+					span(
+						'nn-fieldHint',
+						null,
+						asNumber(asMap(ctx).tokens, 0) > 0
+							? t('ctxSize', { tokens: asNumber(asMap(ctx).tokens, 0) })
+							: t('ctxCompressHint'),
+					),
+				),
+				div(
+					'nn-optActions',
+					null,
+					btn(
 						'nn-btn nn-btnSmall nn-btnPrimary',
 						{
 							disabled: busy,
@@ -2320,6 +2384,7 @@ window.__ModuleLoader__.load({
 									hint: hint.trim(),
 									autoInstall: autoInstall === true || overwrite === true,
 									overwrite: overwrite === true,
+									compress: compress === true,
 								}),
 						},
 						busy ? t('optBusy') : t('optStart'),
@@ -2898,6 +2963,10 @@ window.__ModuleLoader__.load({
 			const [switchingModel, setSwitchingModel] = React.useState(false);
 			/** Bumped whenever the cropper must forget its image and re-seed. */
 			const [cropEpoch, setCropEpoch] = React.useState(0);
+			/** Size of the prompt the next generate/optimize run would send. */
+			const [ctxSize, setCtxSize] = React.useState(null);
+			/** Ask the Host to shrink that prompt (fewer examples, no comments). */
+			const [compress, setCompress] = React.useState(false);
 
 			const formRef = React.useRef(form);
 			formRef.current = form;
@@ -3248,6 +3317,27 @@ window.__ModuleLoader__.load({
 			const rootReady = data?.nonameFound === true;
 			const usageParts = usageSummary(data?.usage);
 
+			// Context size: the Host rebuilds the exact prompt the next run would
+			// send, so the number the panel shows is the real one. Debounced,
+			// because the form changes on every keystroke.
+			React.useEffect(() => {
+				if (!ready) return undefined;
+				const timer = setTimeout(() => {
+					if (formIsEmpty(formRef.current)) {
+						setCtxSize(null);
+						return;
+					}
+					void api('/context', {
+						body: { form: toPayload(formRef.current, defaultPack), compress },
+						timeout: 20000,
+						signal: signal(),
+					})
+						.then((out) => setCtxSize(asMap(out)))
+						.catch(() => setCtxSize(null));
+				}, 800);
+				return () => clearTimeout(timer);
+			}, [form, compress, ready, defaultPack]);
+
 			const submitWorkspace = async (path) => {
 				const value = String(path === undefined || path === null ? '' : path).trim();
 				if (value === '') {
@@ -3369,7 +3459,7 @@ window.__ModuleLoader__.load({
 				setNotice(null);
 				setElapsed(0);
 				try {
-					const body = { form: toPayload(form, defaultPack) };
+					const body = { form: toPayload(form, defaultPack), compress };
 					if (portrait !== '') body.portraitDataUrl = portrait;
 					// The Host starts a background job and answers at once; this POST
 					// is never aborted, so leaving the page cannot kill the work.
@@ -3419,6 +3509,7 @@ window.__ModuleLoader__.load({
 							hint: asText(opts.hint, '').trim(),
 							autoInstall: opts.autoInstall === true,
 							overwrite: opts.overwrite === true,
+							compress: opts.compress === true,
 							packId: defaultPack,
 						},
 						timeout: 30000,
@@ -3815,6 +3906,9 @@ window.__ModuleLoader__.load({
 						cropKey: cropEpoch,
 						catCounts,
 						onPortrait: setPortrait,
+						ctxSize,
+						compress,
+						onToggleCompress: setCompress,
 						onGenerate: () => void startGenerate(),
 						onCancel: () => void cancelGenerate(),
 						onClear: () => void clearForm(),

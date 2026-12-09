@@ -162,8 +162,14 @@ const DEFAULT_NONAME = '';
 /** Finished jobs kept for a returning panel. */
 const JOB_KEEP = 12;
 
-/** Model output budget for one generation. */
-const GENERATE_MAX_TOKENS = 16000;
+/**
+ * Model output budget for one generation.
+ *
+ * A reasoning model spends part of this budget on its thinking, so an
+ * optimization that asks for every file can hit the limit before it writes any
+ * code. `DSH_NONAME_MAX_TOKENS` overrides it for routes that allow more.
+ */
+const GENERATE_MAX_TOKENS = Math.max(1024, Number(process.env.DSH_NONAME_MAX_TOKENS) || 16000);
 
 /** Wall-clock limit for one background job, which outlives its request. */
 const JOB_TIMEOUT_MS = 600000;
@@ -1137,14 +1143,40 @@ function bumpVersion(version) {
 }
 
 /** @returns the prompt asking the model to fix an existing pack. */
-function buildOptimizePrompt(form, source, files, matches, hint) {
-	const blocks = PACK_FILES.filter((name) => typeof files[name] === 'string').map(
-		(name) => `### 现有 ${name}\n\`\`\`js\n${files[name]}\n\`\`\``,
+/**
+ * Rough token estimate: one token per CJK character, one per ~3.4 latin ones.
+ * Good enough to show the user how heavy the next prompt is before it fails.
+ */
+function estimateTokens(text) {
+	const value = String(text ?? '');
+	if (value === '') return 0;
+	const cjk = (value.match(/[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]/g) ?? []).length;
+	return Math.ceil(cjk + (value.length - cjk) / 3.4);
+}
+
+/** Strip comments and blank lines so a prompt carries code only. */
+function compactSource(text) {
+	return String(text ?? '')
+		.replace(/\/\*[\s\S]*?\*\//g, '')
+		.replace(/^\s*\/\/[^\n]*\n?/gm, '')
+		.replace(/[ \t]+\/\/[^\n]*$/gm, '')
+		.replace(/[ \t]+$/gm, '')
+		.replace(/\n{2,}/g, '\n')
+		.trim();
+}
+
+/** @returns the prompt one optimize run would send, plus its size. */
+function buildOptimizePrompt(form, source, files, matches, hint, options = {}) {
+	const compressed = options.compressed === true;
+	const shown = {};
+	for (const [name, text] of Object.entries(files ?? {})) shown[name] = compressed ? compactSource(text) : text;
+	const blocks = PACK_FILES.filter((name) => typeof shown[name] === 'string').map(
+		(name) => `### 现有 ${name}\n\`\`\`js\n${shown[name]}\n\`\`\``,
 	);
-	const warnings = Array.isArray(source.warnings) ? source.warnings.slice(0, 12) : [];
-	const notes = Array.isArray(source.analysis?.notes) ? source.analysis.notes.slice(-6) : [];
+	const warnings = Array.isArray(source.warnings) ? source.warnings.slice(0, compressed ? 4 : 12) : [];
+	const notes = Array.isArray(source.analysis?.notes) ? source.analysis.notes.slice(-(compressed ? 3 : 6)) : [];
 	const examples = matches
-		.slice(0, 3)
+		.slice(0, compressed ? 0 : 3)
 		.map((item) => `### 参考：${item.name}（${item.pack}）\n${item.description}\n\`\`\`js\n${item.code}\n\`\`\``);
 	const asked = String(hint ?? '').trim();
 	return `请优化下面这套已经存在的无名杀武将包。
@@ -1174,16 +1206,50 @@ ${examples.join('\n\n') || '（无）'}
 只输出一个 JSON 对象，不要代码块围栏、不要解释：
 {
   "files": {
-    "character.js": "…完整源码…",
-    "skill.js": "…完整源码…",
-    "translate.js": "…完整源码…",
-    "index.js": "…完整源码…",
-    "pinyin.js": "…完整源码…"
+    "skill.js": "…改动后该文件的完整源码…"
   },
   "notes": ["这一版改了什么、为什么"],
   "warnings": ["仍不确定的地方"]
 }
-五个文件都要给（内容可以是改动后的完整文件）。技能 id 与角色 id 必须与上面一致。`;
+**只把这一轮真正改过的文件放进 files**，没改的文件不要输出（没出现的文件会沿用上一版）；回报的必须是文件的完整源码，不能是片段。技能 id 与角色 id 必须与上面一致。`;
+}
+
+/**
+ * @returns how heavy the prompt of one run is, with a per-file breakdown, so
+ *   the panel can show the context size and offer to compress it.
+ */
+function measurePrompt({ kind, form, source, files, hint, compress, lib, matches }) {
+	const snippets = lib?.snippets?.core ?? [];
+	const system = kind === 'optimize' ? OPTIMIZE_SYSTEM : CONVENTIONS;
+	const user =
+		kind === 'optimize'
+			? buildOptimizePrompt(form, source ?? {}, files ?? {}, compress ? [] : (matches ?? []).slice(0, 3), hint ?? '', { compressed: compress })
+			: buildPrompt(form, compress ? (matches ?? []).slice(0, 2) : (matches ?? []), compress ? [] : snippets, compress);
+	const parts = [];
+	if (kind === 'optimize') {
+		for (const [name, text] of Object.entries(files ?? {})) {
+			const shown = compress ? compactSource(text) : String(text);
+			parts.push({ name, chars: shown.length, tokens: estimateTokens(shown) });
+		}
+	} else {
+		// A generation prompt carries examples and snippets, not pack files.
+		const examples = compress ? '' : (matches ?? [])
+			.map((item) => `${item.description ?? ''}${item.code ?? ''}`)
+			.join('\n');
+		const snippetText = compress ? '' : snippets.join('\n');
+		if (examples !== '') parts.push({ name: '参考范例', chars: examples.length, tokens: estimateTokens(examples) });
+		if (snippetText !== '') parts.push({ name: '写法片段', chars: snippetText.length, tokens: estimateTokens(snippetText) });
+	}
+	return {
+		kind,
+		compressed: compress === true,
+		chars: system.length + user.length,
+		tokens: estimateTokens(system) + estimateTokens(user),
+		systemTokens: estimateTokens(system),
+		userTokens: estimateTokens(user),
+		parts,
+		maxTokens: GENERATE_MAX_TOKENS,
+	};
 }
 
 /** @returns one model reply as `{ text, usage }`. */
@@ -1602,9 +1668,14 @@ function ensureGroupLine(text, form) {
 
 /**
  * Keep the usable files of one model reply and explain what was dropped.
+ *
+ * `options.partial` is the optimization path: there the reply may carry only the
+ * files this round changed (everything else keeps the previous version), so an
+ * answer without skill.js is not fatal.
  * @returns `{ files, notes, warnings, rejected, fatal }`; `fatal` is null on success.
  */
-function acceptModelFiles(value, form) {
+function acceptModelFiles(value, form, options = {}) {
+	const partial = options.partial === true;
 	const rejected = [];
 	if (value === null || typeof value !== 'object') {
 		return { files: {}, notes: [], warnings: [], rejected: [{ name: 'reply', reason: '不是可解析的 JSON' }], fatal: '回复不是可解析的 JSON' };
@@ -1639,9 +1710,13 @@ function acceptModelFiles(value, form) {
 		accepted['translate.js'] = patched.text;
 		if (patched.added) warnings.push('translate.js 缺少分组名，已补上。');
 	}
-	if (accepted['skill.js'] === undefined) {
+	if (accepted['skill.js'] === undefined && !partial) {
 		const why = (rejected.find((item) => item.name === 'skill.js') ?? {}).reason ?? 'skill.js 缺失';
 		return { files: accepted, notes: [], warnings, rejected, fatal: `skill.js 不可用：${why}` };
+	}
+	if (partial && Object.keys(accepted).length === 0) {
+		const why = rejected.map((item) => `${item.name}:${item.reason}`).join('；') || '没有文件';
+		return { files: accepted, notes: [], warnings, rejected, fatal: `这一轮没有任何文件可用（${why}）` };
 	}
 	return {
 		files: accepted,
@@ -1660,7 +1735,7 @@ function acceptModelFiles(value, form) {
  * template.
  * @returns `{ files, notes, warnings, generator, usage }`
  */
-async function generateFiles(ctx, form, matches, snippets, signal, route, override) {
+async function generateFiles(ctx, form, matches, snippets, signal, route, override, preferences = {}) {
 	const template = synthesizeFiles(form);
 	const llm = ctx.get('llm');
 	const optimizing = override !== null && override !== undefined;
@@ -1673,19 +1748,21 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 	const reasons = [];
 	let lastReply = '';
 	// A truncated or empty reply means the prompt was too heavy for this route;
-	// the retry sends fewer examples and asks for bare JSON.
-	let compact = false;
+	// the retry sends fewer examples, compressed files and asks for bare JSON.
+	let compact = preferences.compress === true;
 	for (let attempt = 0; attempt < CALL_ATTEMPTS; attempt += 1) {
 		const user = optimizing
-			? compact
-				? `${override.user}\n\n再次强调：只输出一个 JSON 对象，不要解释、不要思考过程，五个文件都要给全。`
-				: override.user
+			? typeof override.user === 'function'
+				? override.user(compact, attempt)
+				: compact
+					? `${override.user}\n\n再次强调：只输出一个 JSON 对象，不要解释、不要思考过程。`
+					: override.user
 			: buildPrompt(form, compact ? matches.slice(0, 2) : matches, compact ? snippets.slice(0, 3) : snippets, compact);
 		try {
 			const reply = await streamOnce(llm, route, { system, user, signal });
 			lastReply = reply.text;
 			const parsed = parseModelReply(reply.text);
-			const accepted = acceptModelFiles(parsed.value, form);
+			const accepted = acceptModelFiles(parsed.value, form, { partial: optimizing });
 			if (accepted.fatal !== null) {
 				const detail = accepted.rejected.map((item) => `${item.name}:${item.reason}`).join('；');
 				reasons.push(`解析方式 ${parsed.mode ?? '无'}，${accepted.fatal}${detail === '' ? '' : `（${detail}）`}`);
@@ -1717,7 +1794,13 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 	const detail = reasons.length === 0 ? '' : `：${reasons.slice(-3).join('；')}`;
 	const dump = lastReply === '' ? '' : saveRejectedReply(lastReply);
 	ctx.logger?.warn('dsh-noname: model output rejected%s%s', detail, dump === '' ? '' : ` (saved to ${dump})`);
-	if (optimizing) throw new ForgeError(`模型没有给出可用的优化结果（${lastError?.message ?? '未知原因'}）`);
+	if (optimizing) {
+		const truncated = lastError?.code === 'MAX_TOKENS';
+		const hint = truncated
+			? `；这次是输出上限不够（模型在写完全部代码前就被截断）：勾上「压缩上下文」再试一次，或者把这一轮要修的点写具体些——现在只会要求模型输出改动过的文件${process.env.DSH_NONAME_MAX_TOKENS ? '' : '；如果这条路由允许更长输出，也可以用 DSH_NONAME_MAX_TOKENS 调高上限'}`
+			: '';
+		throw new ForgeError(`模型没有给出可用的优化结果（${lastError?.message ?? '未知原因'}）${hint}`);
+	}
 	return {
 		...template,
 		generator: 'template',
@@ -2672,8 +2755,8 @@ export function apply(ctx) {
 	};
 
 	/** @returns the background job that generates one new character. */
-	const startJob = (rawForm) =>
-		startTask({ kind: 'generate', name: rawForm?.name, clearDraft: true }, (signal, report) => runGenerate(rawForm, signal, report));
+	const startJob = (rawForm, options = {}) =>
+		startTask({ kind: 'generate', name: rawForm?.name, clearDraft: true }, (signal, report) => runGenerate(rawForm, signal, report, options));
 
 	/** @returns the background job that iterates one existing record. */
 	const startOptimizeJob = (source, options) =>
@@ -2762,7 +2845,7 @@ async function autoPinyin(ctx, route, name, signal) {
 	};
 
 	/** Run one generation and persist the result as a draft. */
-	const runGenerate = async (rawForm, signal, report) => {
+	const runGenerate = async (rawForm, signal, report, options = {}) => {
 		// An empty pinyin field is filled by the model before ids are derived.
 		const raw = rawForm !== null && typeof rawForm === 'object' ? { ...rawForm } : {};
 		const given = Array.isArray(raw.pinyin) ? raw.pinyin.length > 0 : String(raw.pinyin ?? '').trim() !== '';
@@ -2800,7 +2883,16 @@ async function autoPinyin(ctx, route, name, signal) {
 			unique.push(item);
 		}
 		if (report !== undefined) report('generating');
-		const generated = await generateFiles(ctx, form, unique.slice(0, 8), lib?.snippets?.core ?? [], signal, effectiveRoute());
+		const generated = await generateFiles(
+			ctx,
+			form,
+			unique.slice(0, 8),
+			lib?.snippets?.core ?? [],
+			signal,
+			effectiveRoute(),
+			null,
+			{ compress: options.compress === true },
+		);
 		if (signal?.aborted) throw new ForgeError('生成已取消，没有写入任何文件');
 		if (!form.groupKnown) {
 			generated.warnings.push(`势力「${form.group}」不是引擎内置势力，游戏里可能还需要额外的势力注册才能正确显示。`);
@@ -2996,9 +3088,24 @@ async function autoPinyin(ctx, route, name, signal) {
 		const nextVersion = bumpVersion(source.version);
 		const override = {
 			system: OPTIMIZE_SYSTEM,
-			user: buildOptimizePrompt(form, source, files, unique.slice(0, 3), options.hint ?? ''),
+			// The retry rebuilds the prompt from comment-stripped files and no
+			// examples, so a truncated answer really does get a smaller ask; the
+			// last attempt narrows the ask to a single file.
+			user: (compact, attempt = 0) =>
+				buildOptimizePrompt(
+					form,
+					source,
+					files,
+					compact ? [] : unique.slice(0, 3),
+					attempt >= CALL_ATTEMPTS - 1
+						? `${String(options.hint ?? '').trim()}\n（最后一次尝试：只输出 skill.js 这一个文件，不要输出别的文件，也不要解释）`
+						: options.hint ?? '',
+					{ compressed: compact },
+				),
 		};
-		const generated = await generateFiles(ctx, form, unique.slice(0, 4), lib?.snippets?.core ?? [], signal, effectiveRoute(), override);
+		const generated = await generateFiles(ctx, form, unique.slice(0, 4), lib?.snippets?.core ?? [], signal, effectiveRoute(), override, {
+			compress: options.compress === true,
+		});
 		if (signal?.aborted) throw new ForgeError('优化已取消，没有写入任何文件');
 		const merged = {};
 		const warnings = [...generated.warnings];
@@ -3257,8 +3364,45 @@ async function autoPinyin(ctx, route, name, signal) {
 				const rawForm = body.form !== null && typeof body.form === 'object' ? { ...body.form } : { ...body };
 				if (typeof body.portraitDataUrl === 'string' && body.portraitDataUrl !== '') rawForm.portraitDataUrl = body.portraitDataUrl;
 				// Generation runs as a job: leaving the panel must not kill it.
-				const job = startJob(rawForm);
+				const job = startJob(rawForm, { compress: body.compress === true });
 				return sendJson(res, 200, { ok: true, job: jobBrief(job) });
+			}
+
+			if (action === 'context') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				const body = await readJsonBody(req);
+				const compress = body.compress === true;
+				const lib = library();
+				if (typeof body.id === 'string' && body.id !== '') {
+					const source = workspace === null ? null : findRecord(workspace, body.id, ctx.logger);
+					if (source === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
+					const normalized = normalizeForm(source.form ?? {});
+					if (!normalized.ok) return sendJson(res, 400, { ok: false, error: `这条记录的表单不完整：${normalized.error}` });
+					const form = normalized.form;
+					const files = {};
+					for (const name of PACK_FILES) {
+						const file = join(source.__dir, name);
+						if (isFile(file)) files[name] = readFileSync(file, 'utf8');
+					}
+					return sendJson(res, 200, { ok: true, ...measurePrompt({ kind: 'optimize', form, source, files, hint: body.hint, compress, lib }) });
+				}
+				const raw = body.form !== null && typeof body.form === 'object' ? body.form : body;
+				const normalized = normalizeForm(raw ?? {});
+				if (!normalized.ok) return sendJson(res, 400, { ok: false, error: normalized.error });
+				const form = normalized.form;
+				const matches = [];
+				for (const skill of form.skills) matches.push(...matchSkills(lib, skill.description, skill.categories, settings.nonameRoot, 4));
+				const seen = new Set();
+				const unique = [];
+				for (const item of matches) {
+					if (seen.has(item.id)) continue;
+					seen.add(item.id);
+					unique.push(item);
+				}
+				return sendJson(res, 200, {
+					ok: true,
+					...measurePrompt({ kind: 'generate', form, files: synthesizeFiles(form).files, compress, lib, matches: unique.slice(0, 8) }),
+				});
 			}
 
 			if (action === 'jobs') {
@@ -3410,6 +3554,7 @@ async function autoPinyin(ctx, route, name, signal) {
 					autoInstall: body.autoInstall === true,
 					overwrite: body.overwrite === true,
 					packId: typeof body.packId === 'string' ? body.packId : undefined,
+					compress: body.compress === true,
 				});
 				return sendJson(res, 200, { ok: true, job: jobBrief(job) });
 			}
@@ -3842,8 +3987,11 @@ export const __internal = {
 	matchingBrace,
 	entryIndent,
 	addObjectEntries,
-	removeObjectEntries,
+	estimateTokens,
+	compactSource,
+	measurePrompt,
 	entryKey,
+	removeObjectEntries,
 	recordEntries,
 	appendToExistingPack,
 	listPacks,

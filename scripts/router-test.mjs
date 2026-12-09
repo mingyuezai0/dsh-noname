@@ -402,6 +402,19 @@ try {
 	check('覆盖后旧技能还在', overSkill.includes('old_skill:'));
 	check('覆盖后文件仍能编译', __internal.parsesAsModule(overCharacter) && __internal.parsesAsModule(overSkill));
 
+	console.log('8.8) 上下文大小与压缩');
+	const ctxPlain = await call('context', { method: 'POST', body: { id: diyRecordId } });
+	check('返回上下文大小', ctxPlain.status === 200 && Number(ctxPlain.json?.tokens) > 0, JSON.stringify(ctxPlain.json).slice(0, 200));
+	check('返回每文件明细', Array.isArray(ctxPlain.json?.parts) && ctxPlain.json.parts.length > 0, JSON.stringify(ctxPlain.json?.parts).slice(0, 160));
+	const ctxSmall = await call('context', { method: 'POST', body: { id: diyRecordId, compress: true } });
+	check(
+		'压缩后上下文更小',
+		Number(ctxSmall.json?.tokens) > 0 && Number(ctxSmall.json.tokens) < Number(ctxPlain.json.tokens),
+		`${ctxPlain.json?.tokens} -> ${ctxSmall.json?.tokens}`,
+	);
+	const ctxForm = await call('context', { method: 'POST', body: { form: diyForm } });
+	check('表单也能测量上下文', ctxForm.status === 200 && Number(ctxForm.json?.tokens) > 0, JSON.stringify(ctxForm.json).slice(0, 160));
+
 	console.log('9) 删除');
 	const removed = await call('record/delete', { method: 'POST', body: { id: recordId } });
 	check('删除成功', removed.status === 200 && removed.json?.ok === true);

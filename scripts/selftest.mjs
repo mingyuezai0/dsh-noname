@@ -233,6 +233,34 @@ const complete = {
 const goodReply = __internal.acceptModelFiles({ files: complete, notes: ['ok'] }, built.form);
 check('合规回复被接受', goodReply.fatal === null, String(goodReply.fatal));
 
+// (e) the optimization path may return only the files it changed.
+const partialReply = __internal.acceptModelFiles(
+	{ files: { 'pinyin.js': `export default { ${built.form.name}: ${JSON.stringify(built.form.pinyin)} };\n` }, notes: ['只改了拼音'] },
+	built.form,
+	{ partial: true },
+);
+check(
+	'优化允许只给改动过的文件',
+	partialReply.fatal === null && partialReply.files['pinyin.js'] !== undefined && partialReply.files['skill.js'] === undefined,
+	String(partialReply.fatal),
+);
+const emptyPartial = __internal.acceptModelFiles({ files: {} }, built.form, { partial: true });
+check('优化一个文件都没给时仍报错', emptyPartial.fatal !== null, String(emptyPartial.fatal));
+
+// (f) the context measurement drops examples and comments when compressed.
+const commented = Object.fromEntries(
+	Object.entries(complete).map(([name, body]) => [
+		name,
+		`// 这一行注释会在压缩时被去掉，用来验证压缩确实更省 token\n// 第二行注释同样会被去掉\n${body}`,
+	]),
+);
+const exampleMatches = [{ name: '真实技能', pack: 'sp', description: '摸牌', code: 'export default { x: 1 }; // 示例注释'.repeat(60) }];
+const plainPrompt = __internal.measurePrompt({ kind: 'optimize', form: built.form, source: {}, files: commented, compress: false, matches: exampleMatches });
+const smallPrompt = __internal.measurePrompt({ kind: 'optimize', form: built.form, source: {}, files: commented, compress: true, matches: exampleMatches });
+check('能算出上下文大小', plainPrompt.tokens > 0 && smallPrompt.tokens > 0, `${plainPrompt.tokens}/${smallPrompt.tokens}`);
+check('压缩后 token 更少', smallPrompt.tokens < plainPrompt.tokens, `${plainPrompt.tokens} -> ${smallPrompt.tokens}`);
+check('压缩会去掉代码注释', __internal.compactSource('const a = 1; // 说明\n\n// 注释\nconst b = 2;\n').includes('说明') === false);
+
 console.log('9) 模型异常回复的处理');
 const homeBefore = process.env.DSH_HOME;
 const fakeHome = mkdtempSync(join(tmpdir(), 'dsh-noname-home-'));

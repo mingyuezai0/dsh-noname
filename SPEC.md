@@ -189,7 +189,13 @@ dsh-noname/
 - 同时把立绘写成 `apps/core/image/character/<角色id>.jpg`。
 - 返回 `{ ok, packDir, charId, packageRegistered, steps, backupDir, mode: "append", packId }`。
 
-### POST `/optimize` `{ "id": "<来源记录id>", "hint"?: string, "autoInstall"?: boolean }`
+### POST `/context` `{ "id"?: string, "form"?: Form, "compress"?: boolean, "hint"?: string }`
+Host 用**真正会发出去的提示词**估算大小，供面板显示与「压缩上下文」使用：
+`{ ok, kind: "generate"|"optimize", compressed, chars, tokens, systemTokens, userTokens, parts: [{ name, chars, tokens }], maxTokens }`。
+`id` 给了就按该记录的优化提示词算，否则按 `form` 的生成提示词算；`compress` 为真时去掉参考范例并把文件注释/空行压掉。
+
+### POST `/optimize` `{ "id": "<来源记录id>", "hint"?: string, "autoInstall"?: boolean, "overwrite"?: boolean, "packId"?: string, "compress"?: boolean }`
+`compress` 让这一轮从第一枪就用压缩后的提示词；`overwrite` 表示结果直接覆盖安装（同 id 就地替换）。模型可以只返回这一轮改过的文件，没出现的文件沿用上一版。
 与 `/generate` 一样**立即返回任务**（`{ ok, job: JobBrief }`，`job.kind === 'optimize'`），用 `GET /job?id=` 取结果。
 `hint` 留空表示让模型自查。结果是 `GenerateResult` 加 `version`、`parentId`；`record.status` 继承来源（收藏里的优化结果仍在收藏）。
 没有可用模型时直接 400，不会用模板重写。
