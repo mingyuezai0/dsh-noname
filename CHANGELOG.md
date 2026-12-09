@@ -1,5 +1,16 @@
 # 更新日志
 
+## v1.2.8
+
+### 觉醒动画不再「每次操作都弹」
+- 根因：技能对象上的 `skillAnimation: true` 会让引擎在**每次触发**时都播动画（`trySkillAnimate`），而奇策挂了好几个触发点（phaseBegin / phaseEnd / damageEnd / useCardAfter / cardsDiscardAfter），所以一操作就弹。
+- 现在把 `skillAnimation` / `animationColor` 从技能对象上删掉，改在**觉醒分支里手动播一次**：
+  `player.$skill(lib.translate["dnmvp4b_skill1"] || "奇策", true, "orange", "main")`，外面包 try/catch，失败不影响结算。
+- 觉醒后引擎本身也会通过 `disableSkill(skill + "_awake")` 关掉奇策的触发，与 `storage.dnmvp4b_awakened` 形成双保险。
+
+### 数据
+- 记录 **V2.3**（`20261210014000-v23xun`）。
+
 ## v1.2.7
 
 ### 锦囊计数改成逐张事件累加（全场、去重、只认锦囊）
