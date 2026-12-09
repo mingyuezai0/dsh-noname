@@ -1084,7 +1084,9 @@ const CONVENTIONS = `无名杀（Noname / 三国杀开源引擎）自制武将�
 7. index.js 用 \`game.import("character", function () { return {...} })\` 注册，绝对不能写 \`export const type = "character"\`，并且必须 \`import { game } from "noname";\`。
 8. 官方类别标记用真实字段：觉醒技 \`juexingji: true\`，限定技 \`limited: true\`，主公技 \`zhuSkill: true\`，转换技 \`zhuanhuanji: true\`（用 \`player.changeZhuanhuanji("<技能id>")\` 翻面），使命技 \`dutySkill: true\`，装备技 \`equipSkill: true\`，锁定技 \`forced: true\`；全局技靠 \`trigger: { global: "useCard" }\`，引擎里没有 \`global: true\` 这个字段。
 9. 只使用这些已在引擎源码出现的 API：player.draw / player.recover / player.damage / player.loseHp / player.gain / player.modedDiscard(cards) / player.chooseToDiscard / player.chooseBool / player.chooseTarget / player.choosePlayerCard / player.judge / player.useCard / player.awakenSkill / player.markSkill / player.changeZhuanhuanji / player.getCards("h") / player.countCards / player.isDamaged / game.hasPlayer / game.log / get.prompt / get.prompt2 / get.value / get.attitude / get.recoverEffect / get.player。不要杜撰方法名。
-10. files 必须**五项齐全**：character.js、skill.js、translate.js、index.js、pinyin.js。index.js 与 pinyin.js 最容易被漏掉，务必给出。pinyin.js 的键是武将中文名，值是拼音数组。`;
+10. 让牌「对你无效」写 \`trigger: { target: "useCardToBefore" }\` + \`trigger.cancel()\`（引擎没有 \`nullifiedTargets\` 字段，写它会直接崩）；关心「锦囊牌进入弃牌堆」用 \`trigger: { global: "cardsDiscardAfter" }\`，牌在 \`event.cards\`；游戏开始的一次性效果用 \`player: "enterGame"\` 或 \`global: "phaseBefore"\` + \`game.phaseNumber === 0\`，并用 \`player.storage.<技能id>_done\` 防止重复触发。
+11. 用\`标记\`计数时，标记本身放在一个独立的隐藏技能里：\`{ nopop: true, mark: true, marktext: "策", intro: { name: "策", content: "mark" } }\`，其它技能用 \`player.addMark("<那个技能id>", n)\` / \`player.countMark(...)\` / \`player.removeMark(...)\` 读写；不要把 addMark 挂在会觉醒失效的技能上。
+12. files 必须**五项齐全**：character.js、skill.js、translate.js、index.js、pinyin.js。index.js 与 pinyin.js 最容易被漏掉，务必给出。pinyin.js 的键是武将中文名，值是拼音数组。`;
 
 /** @returns the prompt asking the model for one pack; `compact` drops ceremony. */
 function buildPrompt(form, matches, snippets, compact = false) {
@@ -1675,6 +1677,15 @@ function smellWarnings(text) {
 	}
 	if (/\bnames:\s*\[/.test(text)) {
 		out.push('角色表里 names 写成了数组，引擎要的是「姓|名」这样的字符串，姓氏类技能会取不到字。');
+	}
+	// The engine has no `nullifiedTargets` on event objects; the documented way to
+	// make a card invalid for one target is a `target: "useCardToBefore"` trigger
+	// that calls trigger.cancel().
+	if (/\bnullifiedTargets\b/.test(text)) {
+		out.push('用了 trigger.nullifiedTargets，这个引擎没有该字段（会报 "can\'t access property add"）；让牌对你无效应写 trigger: { target: "useCardToBefore" } 并在 content 里 trigger.cancel()。');
+	}
+	if (/\baddMark\(/.test(text) && !/marktext\s*:/.test(text)) {
+		out.push('用了 addMark 但没有任何 marktext：标记披不到武将牌上，至少给持有标记的技能写 marktext + intro。');
 	}
 	return out;
 }

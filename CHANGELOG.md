@@ -1,5 +1,23 @@
 # 更新日志
 
+## v1.1.9
+
+### 修 谋荀攸 运行时崩溃（`trigger.nullifiedTargets is undefined`）
+- 狂澜「锦囊牌对你无效」原来写的是 `trigger.nullifiedTargets.add(player)`，这个引擎根本没有该字段。改用引擎自己的写法：`trigger: { target: "useCardToBefore" }` + `trigger.cancel()`（对照 `zhichi2` 的实现）。
+- 拆成独立技能 `dnmvp4b_skill2_null`（`charlotte: true` 隐藏），狂澜觉醒后自动携带，不影响技能栏显示。
+
+### 修「策」标记不显示 / 不增加
+- 标记持有技能补上 `mark: true`，标记才会真的画在武将牌上并显示数字。
+- 起始三「策」不再只依赖 `phaseBefore`：改挂 `player: "enterGame"` + `global: "phaseBefore"`（`game.phaseNumber === 0`），并用 `player.storage.dnmvp4b_start` 去重，保证开局一定能拿到三枚、且只拿一次。
+- 「锦囊牌进弃牌堆」的触发从 `cardsDiscard` 改成引擎里真在用的 `cardsDiscardAfter`，牌在 `event.cards`。
+
+### 生成侧防复发
+- `CONVENTIONS` 新增两条硬规则：让牌无效必须 `target: "useCardToBefore"` + `trigger.cancel()`（不要写 `nullifiedTargets`）；标记类效果必须放在带 `nopop/mark/marktext/intro` 的隐藏技能里，用 `addMark/countMark/removeMark` 读写。
+- `smellWarnings` 新增两条告警：代码里出现 `nullifiedTargets`；用了 `addMark` 却没有任何 `marktext`（标记不会显示）。
+
+### 游戏数据
+- `diy` 的谋荀攸更新到 **V1.4**（记录 `20261209231500-v14xun`，基于 V1.3）：技能为奇策 / 狂澜 / 狂澜·无效 / 策标记，已覆盖安装，V1.2、V1.3 保留可回退。
+
 ## v1.1.8
 
 ### 输出上限默认取「模型允许的最高」
