@@ -1,0 +1,12 @@
+# Dependencies (a local bundle has none, but plugins installed here may add some)
+node_modules/
+# Packed bundle produced by `npm pack`
+*.tgz
+# Editor and OS noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+# Test scratch space
+tmp/
+*.log

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Noname general forge">
+	<defs>
+		<linearGradient id="card" x1="10" y1="4" x2="52" y2="58" gradientUnits="userSpaceOnUse">
+			<stop offset="0" stop-color="#2f4f4a"/>
+			<stop offset="0.55" stop-color="#1d3431"/>
+			<stop offset="1" stop-color="#14231f"/>
+		</linearGradient>
+		<linearGradient id="seal" x1="34" y1="38" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+			<stop offset="0" stop-color="#e8b465"/>
+			<stop offset="1" stop-color="#c07a3c"/>
+		</linearGradient>
+	</defs>
+	<rect x="8.5" y="3.5" width="41" height="57" rx="6" fill="url(#card)" stroke="#79a89b" stroke-width="2"/>
+	<path d="M8.5 14.5h41" stroke="#79a89b" stroke-width="1" opacity="0.45"/>
+	<circle cx="29" cy="24" r="6.2" fill="none" stroke="#cfe6dd" stroke-width="2.2"/>
+	<path d="M17.5 45.5c0-6.4 5.1-11.5 11.5-11.5s11.5 5.1 11.5 11.5" fill="none" stroke="#cfe6dd" stroke-width="2.2" stroke-linecap="round"/>
+	<path d="M21 51.5h16" stroke="#8fbfb0" stroke-width="2.2" stroke-linecap="round"/>
+	<rect x="37" y="36" width="19" height="19" rx="3.5" fill="url(#seal)" stroke="#3a2a17" stroke-width="1.4"/>
+	<path d="M40.5 41.5h12M40.5 47.5h12M46.5 41.5v9" stroke="#2b1d10" stroke-width="1.7" stroke-linecap="round" opacity="0.85"/>
+	<path d="M52 8.5c2.4 4.6 1.2 8.2-3.6 10.8" fill="none" stroke="#e8b465" stroke-width="2" stroke-linecap="round" opacity="0.9"/>
+</svg>

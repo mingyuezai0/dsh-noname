@@ -1,0 +1,2928 @@
+/**
+ * Host half of the "dsh-noname" bundle.
+ *
+ * One authenticated JSON route serves the "无名杀武将工坊" panel:
+ *
+ *   workspace  -> the three folders every custom general lives in
+ *   library    -> the reference library distilled from every engine skill
+ *   match      -> which real skills a written description resembles
+ *   generate   -> character.js / skill.js / translate.js / index.js / pinyin.js
+ *   records    -> drafts, history (last 30), favorites
+ *   install    -> copy a record into the Noname source tree
+ *
+ * Generation has two paths. With a usable model it asks the default model to
+ * imitate the matched examples; without one it assembles the same files from
+ * built-in category templates, so the panel never depends on a model being
+ * configured. Both paths run in this process and write only inside the
+ * workspace the user picked.
+ *
+ * @module dsh-noname
+ */
+
+import { spawn } from 'node:child_process';
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** Loader row id, client module id, and route namespace. */
+export const name = 'dsh-noname';
+
+/** The route needs the browser carrier; every other service is optional. */
+export const inject = ['webServer'];
+
+/** Directory holding this bundle's own files. */
+const BUNDLE_DIR = dirname(fileURLToPath(import.meta.url));
+
+/** HTTP prefix owned by this plugin. */
+const ROUTE = '/dsh-noname/api';
+
+/** Largest accepted JSON body. */
+const BODY_LIMIT = 32 * 1024 * 1024;
+
+/** Largest accepted portrait payload. */
+const PORTRAIT_LIMIT = 8 * 1024 * 1024;
+
+/** Records kept in 历史记录; older ones are deleted. */
+const HISTORY_LIMIT = 30;
+
+/** Versions kept per lineage; the newest is always kept. */
+const VERSION_LIMIT = 12;
+
+/** Workspace sub-folder names, keyed by record status. */
+const FOLDERS = { working: '制作中', history: '历史记录', favorite: '收藏' };
+
+/** Files one generated pack consists of. */
+const PACK_FILES = ['character.js', 'skill.js', 'translate.js', 'index.js', 'pinyin.js'];
+
+/** Skill-category ids shared with the panel and the reference library. */
+const CATEGORY_IDS = [
+	// `normal` is the panel's default choice: a skill with no official marker.
+	'normal',
+	'lock',
+	'zhu',
+	'awake',
+	'limited',
+	'convert',
+	'mission',
+	'hidden',
+	'formation',
+	'persist',
+	'derivation',
+	'trigger',
+	'active',
+	'phase',
+	'global',
+	'equip',
+];
+
+/** Categories that describe code structure rather than an official marker. */
+const MECHANIC_CATEGORIES = new Set(['trigger', 'active', 'phase', 'global', 'equip', 'normal']);
+
+/**
+ * Effect/trigger tags from the reference library mapped to the phrase a user
+ * would write. Used only to nudge the ranking, so a missing entry is harmless.
+ */
+const TAG_HINTS = new Map([
+	['draw', '摸牌'],
+	['discard', '弃置'],
+	['damage', '伤害'],
+	['recover', '回复'],
+	['loseHp', '失去体力'],
+	['gain', '获得'],
+	['useCard', '视为使用'],
+	['judge', '判定'],
+	['mark', '标记'],
+	['flip', '翻面'],
+	['link', '横置'],
+	['pindian', '拼点'],
+	['moveCard', '移动'],
+	['changeMaxHp', '体力上限'],
+	['addSkill', '获得技能'],
+	['loseSkill', '失去技能'],
+	['extraTurn', '额外回合'],
+	['recast', '重铸'],
+	['searchDeck', '牌堆'],
+	['exchange', '交换'],
+	['damageEnd', '受到伤害后'],
+	['damageSource', '造成伤害后'],
+	['useCardAfter', '使用牌后'],
+	['useCardToTargeted', '成为目标'],
+	['phaseZhunbeiBegin', '准备阶段'],
+	['phaseJieshuBegin', '结束阶段'],
+	['phaseUseBegin', '出牌阶段'],
+	['loseAfter', '失去牌'],
+	['gainAfter', '获得牌'],
+	['judgeEnd', '判定后'],
+	['dying', '濒死'],
+	['die', '死亡'],
+	['roundStart', '轮次'],
+	['enterGame', '游戏开始时'],
+]);
+
+/** @returns this bundle's version, read from its manifest once. */
+function readBundleVersion() {
+	try {
+		const manifest = JSON.parse(readFileSync(join(BUNDLE_DIR, 'package.json'), 'utf8'));
+		return String(manifest.version ?? '0.0.0');
+	} catch {
+		return '0.0.0';
+	}
+}
+
+/** Displayed in the panel instead of a build timestamp. */
+const PLUGIN_VERSION = readBundleVersion();
+
+/** Fallback noname checkout used when the user has not set one. */
+const DEFAULT_NONAME = '';
+
+/** Finished jobs kept for a returning panel. */
+const JOB_KEEP = 12;
+
+/** Model output budget for one generation. */
+const GENERATE_MAX_TOKENS = 16000;
+
+/** Wall-clock limit for one background job, which outlives its request. */
+const JOB_TIMEOUT_MS = 600000;
+
+/** Attempts per model call. */
+const CALL_ATTEMPTS = 3;
+
+/** Failure codes that retrying cannot fix. */
+const FATAL_CODES = new Set(['AUTH', 'INVALID_CREDENTIAL', 'MISSING_CREDENTIAL', 'NO_ADAPTER', 'QUOTA', 'ACCOUNT_QUOTA']);
+
+/** A failure the panel should show verbatim. */
+class ForgeError extends Error {}
+
+/* -------------------------------------------------------------------------- */
+/* Small helpers                                                              */
+/* -------------------------------------------------------------------------- */
+
+/** @returns this plugin's state directory inside the Harness home. */
+function dataDir() {
+	const home = process.env.DSH_HOME || join(homedir(), '.dsh');
+	return join(home, 'dsh-noname');
+}
+
+/** @returns true when `file` exists and is a regular file. */
+function isFile(file) {
+	try {
+		return statSync(file).isFile();
+	} catch {
+		return false;
+	}
+}
+
+/** @returns the parsed JSON, or `null` when missing or unusable. */
+function readJson(file, logger) {
+	let raw;
+	try {
+		raw = readFileSync(file, 'utf8');
+	} catch (error) {
+		if (error?.code !== 'ENOENT') logger?.warn('dsh-noname: cannot read %s (%s)', file, error?.message ?? error);
+		return null;
+	}
+	try {
+		return JSON.parse(raw);
+	} catch (error) {
+		logger?.warn('dsh-noname: %s is not valid JSON (%s)', file, error?.message ?? error);
+		try {
+			renameSync(file, `${file}.bad-${Date.now()}`);
+		} catch {
+			// Keeping the broken file in place is harmless once we stopped reading it.
+		}
+		return null;
+	}
+}
+
+/** Write one JSON document without ever leaving a half-written file behind. */
+function writeJson(file, value) {
+	mkdirSync(dirname(file), { recursive: true });
+	const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
+	writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+	renameSync(temporary, file);
+}
+
+/** Answer one request with JSON. */
+function sendJson(res, status, value) {
+	const body = JSON.stringify(value);
+	res.writeHead(status, {
+		'content-type': 'application/json; charset=utf-8',
+		'cache-control': 'no-store',
+		'content-length': Buffer.byteLength(body),
+	});
+	res.end(body);
+}
+
+/** Answer one request with a plain-text status. */
+function sendText(res, status, text) {
+	res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+	res.end(text);
+}
+
+/**
+ * Refuse requests the browser-admission contract rejects. A missing connection
+ * service fails closed: an unauthenticated route must never become public.
+ * @returns true when this function already answered the request.
+ */
+function rejected(ctx, req, res) {
+	const connection = ctx.get('connection');
+	if (connection === undefined || typeof connection.requestRejection !== 'function') {
+		sendText(res, 403, 'forbidden');
+		return true;
+	}
+	const rejection = connection.requestRejection(req);
+	if (rejection === undefined) return false;
+	sendText(res, rejection, rejection === 401 ? 'unauthorized' : 'forbidden');
+	return true;
+}
+
+/** @returns the whole request body as text. */
+async function readBody(req, limit = BODY_LIMIT) {
+	const chunks = [];
+	let size = 0;
+	for await (const chunk of req) {
+		size += chunk.length;
+		if (size > limit) throw new ForgeError('请求体过大');
+		chunks.push(chunk);
+	}
+	return Buffer.concat(chunks).toString('utf8');
+}
+
+/** @returns the parsed JSON body, or `{}` for an empty body. */
+async function readJsonBody(req, limit) {
+	const raw = await readBody(req, limit);
+	if (raw.trim() === '') return {};
+	try {
+		const value = JSON.parse(raw);
+		return value !== null && typeof value === 'object' ? value : {};
+	} catch {
+		throw new ForgeError('请求体不是合法 JSON');
+	}
+}
+
+/** @returns a promise that resolves after `ms`. */
+function delay(ms) {
+	return new Promise((done) => setTimeout(done, ms));
+}
+
+/** @returns the string with only id-safe characters. */
+function idSafe(value) {
+	return String(value ?? '')
+		.toLowerCase()
+		.replace(/[^a-z0-9_]/g, '');
+}
+
+/** @returns a short deterministic token for one string. */
+function hashCode(text) {
+	let hash = 0;
+	for (let index = 0; index < text.length; index += 1) hash = (hash * 31 + text.charCodeAt(index)) >>> 0;
+	return hash.toString(36);
+}
+
+/** @returns a fresh record id, sortable by creation time. */
+function newRecordId() {
+	const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+	return `${stamp}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** @returns the integer in `[min, max]`, or `fallback` when unusable. */
+function clampInt(value, min, max, fallback) {
+	const number = Number(value);
+	if (!Number.isFinite(number)) return fallback;
+	return Math.min(max, Math.max(min, Math.round(number)));
+}
+
+/** @returns the text with a single trailing newline. */
+function normalizeFile(text) {
+	return `${String(text ?? '').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reference library                                                          */
+/* -------------------------------------------------------------------------- */
+
+/** Cached reference library and the mtime it was read at. */
+let libraryCache = null;
+
+/** @returns the reference library, reloading when the file changed. */
+function loadLibrary(logger) {
+	const file = join(BUNDLE_DIR, 'library', 'reference.json');
+	let stamp = 0;
+	try {
+		stamp = statSync(file).mtimeMs;
+	} catch {
+		libraryCache = null;
+		return null;
+	}
+	if (libraryCache !== null && libraryCache.stamp === stamp) return libraryCache.value;
+	const value = readJson(file, logger);
+	if (value === null || !Array.isArray(value.categories) || !Array.isArray(value.index)) {
+		libraryCache = null;
+		return null;
+	}
+	libraryCache = { stamp, value };
+	return value;
+}
+
+/** @returns a compact category directory for the panel. */
+function categoryDirectory(library) {
+	if (library === null) return [];
+	return (library.categories ?? [])
+		.filter((entry) => entry !== null && typeof entry === 'object' && typeof entry.id === 'string')
+		.map((entry) => ({
+			id: entry.id,
+			name: String(entry.name ?? entry.id),
+			count: Number(entry.count) || 0,
+			summary: String(entry.summary ?? ''),
+		}));
+}
+
+/** @returns the Chinese bigrams of one description, for similarity scoring. */
+function bigrams(text) {
+	const clean = String(text ?? '')
+		.replace(/[，。；：、！？【】（）「」《》,.;:!?"'\s]/g, '')
+		.replace(/[A-Za-z0-9]+/g, '');
+	const set = new Set();
+	for (let index = 0; index + 1 < clean.length; index += 1) set.add(clean.slice(index, index + 2));
+	return set;
+}
+
+/** @returns the number of shared bigrams, normalised by the query size. */
+function similarity(querySet, description) {
+	if (querySet.size === 0) return 0;
+	const target = bigrams(description);
+	if (target.size === 0) return 0;
+	let shared = 0;
+	for (const token of querySet) if (target.has(token)) shared += 1;
+	return shared / Math.sqrt(querySet.size * target.size);
+}
+
+/**
+ * Extract one skill's source text from a pack file.
+ *
+ * The reference library stores the metadata of every skill but keeps full code
+ * only for its examples; matching beyond those needs the source, which the user
+ * may not have installed. A missing checkout simply yields no code.
+ * @returns the source text of that skill, or null.
+ */
+function codeFromSource(nonameRoot, pack, skillId) {
+	if (typeof nonameRoot !== 'string' || nonameRoot === '') return null;
+	const packDir = join(nonameRoot, 'apps', 'core', 'character', String(pack ?? ''));
+	if (!existsSync(packDir)) return null;
+	const candidates = [];
+	for (const entry of readdirSync(packDir)) {
+		const full = join(packDir, entry);
+		if (entry === 'skill.js') candidates.push(full);
+	}
+	for (const full of candidates) {
+		let text;
+		try {
+			text = readFileSync(full, 'utf8');
+		} catch {
+			continue;
+		}
+		const block = extractTopLevelEntry(text, skillId);
+		if (block !== null) return block;
+	}
+	return null;
+}
+
+/**
+ * Cut one `key: { ... }` block out of an object literal, honouring strings,
+ * template literals, regexes and comments while balancing braces.
+ * @returns the block text, or null when the key is not present.
+ */
+function extractTopLevelEntry(text, key) {
+	const needle = new RegExp(`^\\t${key.replace(/[$]/g, '\\$')}\\s*:\\s*\\{`, 'm');
+	const match = needle.exec(text);
+	if (match === null) return null;
+	const start = match.index;
+	let depth = 0;
+	let mode = 'code';
+	for (let index = start; index < text.length; index += 1) {
+		const char = text[index];
+		const next = text[index + 1];
+		if (mode === 'code') {
+			if (char === '/' && next === '/') {
+				mode = 'line';
+				index += 1;
+				continue;
+			}
+			if (char === '/' && next === '*') {
+				mode = 'block';
+				index += 1;
+				continue;
+			}
+			if (char === '"' || char === "'" || char === '`') {
+				mode = char;
+				continue;
+			}
+			if (char === '{') depth += 1;
+			else if (char === '}') {
+				depth -= 1;
+				if (depth === 0) return text.slice(start, index + 1);
+			}
+			continue;
+		}
+		if (mode === 'line') {
+			if (char === '\n') mode = 'code';
+			continue;
+		}
+		if (mode === 'block') {
+			if (char === '*' && next === '/') {
+				mode = 'code';
+				index += 1;
+			}
+			continue;
+		}
+		if (char === '\\') {
+			index += 1;
+			continue;
+		}
+		if (char === mode) mode = 'code';
+	}
+	return null;
+}
+
+/**
+ * Rank real skills against a written description.
+ * @param library - the loaded reference library.
+ * @param description - the text the user wrote.
+ * @param categories - the categories the user ticked.
+ * @param nonameRoot - the checkout used to recover full source.
+ * @param limit - how many matches to return.
+ */
+function matchSkills(library, description, categories, nonameRoot, limit = 6) {
+	if (library === null) return [];
+	// `normal` only means "no official marker"; it must not filter anything out.
+	const wanted = new Set((categories ?? []).filter((id) => typeof id === 'string' && id !== 'normal'));
+	const query = bigrams(description);
+	const scored = [];
+	const index = library.index ?? [];
+	for (let position = 0; position < index.length; position += 1) {
+		const entry = index[position];
+		if (entry === null || typeof entry !== 'object') continue;
+		const cats = Array.isArray(entry.cats) ? entry.cats : [];
+		let overlap = 0;
+		for (const cat of cats) if (wanted.has(cat)) overlap += 1;
+		if (wanted.size > 0 && overlap === 0) continue;
+		const text = String(entry.desc ?? '');
+		const sim = similarity(query, text);
+		if (wanted.size === 0 && sim < 0.08) continue;
+		// A shared effect/trigger tag is weaker evidence than a category, but still
+		// says "this skill does the same thing".
+		let tagHits = 0;
+		for (const tag of Array.isArray(entry.tags) ? entry.tags : []) {
+			if (query.size === 0) break;
+			if (TAG_HINTS.has(tag) && query.has(TAG_HINTS.get(tag))) tagHits += 1;
+		}
+		// Category agreement dominates; description closeness then tags break ties.
+		scored.push({ entry, score: overlap * 0.6 + sim + tagHits * 0.05 });
+	}
+	scored.sort((left, right) => right.score - left.score);
+	const picked = [];
+	const seenIds = new Set();
+	for (const item of scored) {
+		// The same skill is reprinted across packs under different ids; one variant is enough.
+		const key = String(item.entry.name ?? item.entry.id ?? '');
+		if (seenIds.has(key)) continue;
+		seenIds.add(key);
+		picked.push(item);
+		if (picked.length >= Math.max(1, limit)) break;
+	}
+	const out = [];
+	for (const item of picked) {
+		const entry = item.entry;
+		let code = codeFromSource(nonameRoot, entry.pack, entry.id);
+		let codeSource = code === null ? 'none' : 'source';
+		if (code === null) {
+			const stored = library.codes?.[String(entry.id ?? '')];
+			if (typeof stored === 'string' && stored !== '') {
+				code = stored;
+				codeSource = 'library';
+			}
+		}
+		if (code === null) {
+			const fallback = exampleFor(library, entry.cats);
+			if (fallback !== null) {
+				code = fallback.code;
+				codeSource = 'library-example';
+			}
+		}
+		out.push({
+			id: String(entry.id ?? ''),
+			name: String(entry.name ?? entry.id ?? ''),
+			pack: String(entry.pack ?? ''),
+			description: String(entry.desc ?? ''),
+			cats: Array.isArray(entry.cats) ? entry.cats : [],
+			tags: Array.isArray(entry.tags) ? entry.tags : [],
+			event: typeof entry.event === 'string' ? entry.event : '',
+			score: Number(item.score.toFixed(3)),
+			code: code === null ? '' : code,
+			codeSource,
+		});
+	}
+	return out;
+}
+
+/** @returns one representative example from the first matching category. */
+function exampleFor(library, cats) {
+	const categories = library?.categories ?? [];
+	for (const cat of cats ?? []) {
+		const entry = categories.find((candidate) => candidate?.id === cat);
+		const example = entry?.examples?.[0];
+		if (example !== undefined && typeof example.code === 'string' && example.code !== '') return example;
+	}
+	for (const entry of categories) {
+		const example = entry?.examples?.[0];
+		if (example !== undefined && typeof example.code === 'string' && example.code !== '') return example;
+	}
+	return null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Form normalisation                                                         */
+/* -------------------------------------------------------------------------- */
+
+/** Chinese numerals accepted in a description. */
+const NUMERALS = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8 };
+
+/** @returns the number written as a Chinese numeral or digit, or null. */
+function readCount(text) {
+	if (text === undefined || text === null) return null;
+	if (NUMERALS[text] !== undefined) return NUMERALS[text];
+	const number = Number(text);
+	return Number.isFinite(number) ? number : null;
+}
+
+/** @returns the id-safe transliteration of a name, or a hash fallback. */
+function transliterate(name, pinyin) {
+	if (Array.isArray(pinyin) && pinyin.length > 0) {
+		const joined = idSafe(pinyin.join(''));
+		if (joined !== '') return joined.slice(0, 40);
+	}
+	const ascii = idSafe(name);
+	if (ascii !== '') return ascii.slice(0, 40);
+	return `g${hashCode(String(name ?? ''))}`;
+}
+
+/**
+ * Validate and fill one generation form.
+ * @returns `{ ok: true, form }` or `{ ok: false, error }`.
+ */
+function normalizeForm(raw) {
+	const input = raw !== null && typeof raw === 'object' ? raw : {};
+	const name = String(input.name ?? '').trim();
+	if (name === '') return { ok: false, error: '请填写武将名称' };
+	const skillsRaw = Array.isArray(input.skills) ? input.skills : [];
+	const skills = [];
+	for (let position = 0; position < skillsRaw.length; position += 1) {
+		const entry = skillsRaw[position];
+		if (entry === null || typeof entry !== 'object') continue;
+		const description = String(entry.description ?? '').trim();
+		if (description === '') continue;
+		const categories = (Array.isArray(entry.categories) ? entry.categories : [])
+			.filter((id) => typeof id === 'string' && CATEGORY_IDS.includes(id))
+			.filter((id, at, all) => all.indexOf(id) === at);
+		skills.push({
+			name: String(entry.name ?? '').trim(),
+			description,
+			categories,
+			audio: Number.isFinite(Number(entry.audio)) ? Number(entry.audio) : 0,
+		});
+	}
+	if (skills.length === 0) return { ok: false, error: '至少要写一条技能描述' };
+	// `普通技` means "no official marker", so it yields to any other choice.
+	for (const skill of skills) {
+		if (skill.categories.length > 1) skill.categories = skill.categories.filter((id) => id !== 'normal');
+	}
+	// One character carries at most one 主公技; extra markers are dropped.
+	let zhuSkill = null;
+	let zhuTrimmed = 0;
+	for (const skill of skills) {
+		if (!skill.categories.includes('zhu')) continue;
+		if (zhuSkill === null) {
+			zhuSkill = skill;
+			continue;
+		}
+		skill.categories = skill.categories.filter((id) => id !== 'zhu');
+		zhuTrimmed += 1;
+	}
+	const hp = clampInt(input.hp, 0, 12, 4);
+	const maxHp = clampInt(input.maxHp, Math.max(1, hp), 12, hp);
+	const packRaw = idSafe(input.packName);
+	const pinyin = Array.isArray(input.pinyin)
+		? input.pinyin.map((part) => idSafe(part)).filter((part) => part !== '')
+		: String(input.pinyin ?? '')
+				.split(/[\s,，]+/)
+				.map((part) => idSafe(part))
+				.filter((part) => part !== '');
+	const charSlug = transliterate(name, pinyin);
+	const pack = packRaw === '' ? `dn${hashCode(name)}`.slice(0, 12) : packRaw;
+	// The engine only knows four sexes; a custom label is kept beside the engine value.
+	const sexCustom = String(input.sexCustom ?? '').trim();
+	const engineSexes = ['male', 'female', 'double', 'none'];
+	let sex = engineSexes.includes(input.sex) ? input.sex : 'male';
+	if (input.sex === 'custom' && sexCustom !== '') sex = /女|female|f|娘|妹/i.test(sexCustom) ? 'female' : 'male';
+	const form = {
+		name,
+		prefix: String(input.prefix ?? '').trim(),
+		names: String(input.names ?? '').trim(),
+		pinyin,
+		sex,
+		sexCustom,
+		group: ['wei', 'shu', 'wu', 'qun', 'jin', 'shen', 'key'].includes(input.group)
+			? input.group
+			: String(input.groupCustom ?? '').trim() || 'qun',
+		groupKnown: ['wei', 'shu', 'wu', 'qun', 'jin', 'shen', 'key'].includes(input.group),
+		hp,
+		maxHp,
+		hujia: clampInt(input.hujia, 0, 10, 0),
+		// 主公技载体 follows the category now; the legacy flag is still honoured.
+		isZhugong: zhuSkill !== null || input.isZhugong === true,
+		zhuSkillCount: zhuSkill === null ? 0 : 1,
+		zhuTrimmed,
+		// Generate and immediately copy the pack into the detected Noname checkout.
+		autoInstall: input.autoInstall === true,
+		packName: pack,
+		skills,
+		portraitDataUrl: typeof input.portraitDataUrl === 'string' ? input.portraitDataUrl : '',
+	};
+	form.characterId = `${pack}_${charSlug}`.slice(0, 60);
+	form.skills = form.skills.map((skill, position) => {
+		const base = skill.name === '' ? `${form.name}技${position + 1}` : skill.name;
+		// Chinese names have no ASCII form, so fall back to a stable per-pack id.
+		const slug = idSafe(base).slice(0, 24);
+		const name = slug === '' ? `skill${position + 1}` : slug;
+		return { ...skill, name: base, id: `${pack}_${name}`.slice(0, 48) };
+	});
+	const seen = new Set();
+	for (const skill of form.skills) {
+		while (seen.has(skill.id)) skill.id = `${skill.id}x`;
+		seen.add(skill.id);
+	}
+	return { ok: true, form };
+}
+
+/** @returns the character title line used in the pack. */
+function characterTitle(form) {
+	if (form.names !== '') return form.names;
+	return form.name.length >= 2 ? `${form.name.slice(0, 1)}|${form.name.slice(1)}` : form.name;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Template synthesis (the no-model path)                                     */
+/* -------------------------------------------------------------------------- */
+
+/** Description phrase → player action. */
+const ACTIONS = [
+	{ kind: 'discard', re: /弃置([一二三四五六七八1-8])张/ },
+	{ kind: 'draw', re: /摸([一二三四五六七八1-8])张/ },
+	{ kind: 'recover', re: /回复([一二三四五六七八1-8])点体力/ },
+	{ kind: 'loseHp', re: /失去([一二三四五六七八1-8])点体力/ },
+	{ kind: 'damage', re: /造成([一二三四五六七八1-8])点(?:火焰|雷电|冰|雷)?伤害/ },
+	{ kind: 'gain', re: /获得(?:其|该角色|一名角色|一名其他角色)?(?:的)?(?:一|1)张牌/ },
+	{ kind: 'useCard', re: /视为(?:对其)?使用(?:一张)?【(.+?)】/ },
+];
+
+/** Description phrase → trigger event. */
+const TRIGGERS = [
+	{ re: /(?:受到|承受)[^。；]{0,6}伤害(?:后|时)/, event: { player: 'damageEnd' } },
+	{ re: /造成[^。；]{0,6}伤害(?:后|时)/, event: { source: 'damageSource' } },
+	{ re: /(?:准备阶段|回合开始时)/, event: { player: 'phaseZhunbeiBegin' } },
+	{ re: /(?:结束阶段|回合结束时)/, event: { player: 'phaseJieshuBegin' } },
+	{ re: /出牌阶段开始时/, event: { player: 'phaseUseBegin' } },
+	{ re: /摸牌阶段(?:开始时|多摸)/, event: { player: 'phaseDrawBegin' } },
+	{ re: /弃牌阶段开始时/, event: { player: 'phaseDiscardBegin' } },
+	{ re: /判定(?:牌)?(?:结果|生效|后)/, event: { player: 'judge' } },
+	{ re: /濒死/, event: { player: 'dying' } },
+	{ re: /(?:死亡|阵亡)(?:后|时)/, event: { player: 'die' } },
+	{ re: /(?:使用|打出)[^。；]{0,8}牌后/, event: { player: 'useCardAfter' } },
+	{ re: /其他角色[^。；]{0,8}(?:使用|打出)[^。；]{0,4}【/, event: { global: 'useCard' } },
+	{ re: /(?:游戏开始时|登场时|回合开始前)/, event: { player: 'enterGame' } },
+	{ re: /(?:弃置|失去)一张牌后/, event: { player: 'loseAfter' } },
+	{ re: /获得[^。；]{0,6}牌后/, event: { player: 'gainAfter' } },
+];
+
+/** @returns the actions a description asks for, in written order. */
+function inferActions(description) {
+	const found = [];
+	for (const action of ACTIONS) {
+		const match = action.re.exec(description);
+		if (match === null) continue;
+		found.push({
+			kind: action.kind,
+			count: action.kind === 'useCard' ? 1 : (readCount(match[1]) ?? 1),
+			card: action.kind === 'useCard' ? String(match[1] ?? 'sha') : '',
+			index: match.index,
+		});
+	}
+	found.sort((left, right) => left.index - right.index);
+	if (found.length === 0) found.push({ kind: 'draw', count: 1, card: '', index: 0 });
+	return found;
+}
+
+/** @returns the trigger event a description implies, or null for an active skill. */
+function inferTrigger(description) {
+	for (const trigger of TRIGGERS) if (trigger.re.test(description)) return trigger.event;
+	return null;
+}
+
+/** @returns the statements that carry out one action. */
+function actionLines(action, indent) {
+	const pad = indent;
+	switch (action.kind) {
+		case 'discard':
+			return [
+				`${pad}const discarded = await player`,
+				`${pad}\t.chooseToDiscard({ position: "he", prompt: get.prompt(skillId), ai(card) { return 5 - get.value(card); } })`,
+				`${pad}\t.forResult();`,
+				`${pad}if (!discarded.bool) return;`,
+			];
+		case 'draw':
+			return [`${pad}await player.draw(${action.count});`];
+		case 'recover':
+			return [`${pad}await player.recover(${action.count});`];
+		case 'loseHp':
+			return [`${pad}await player.loseHp(${action.count});`];
+		case 'damage':
+			return [
+				`${pad}const damaged = await player.chooseTarget("选择受到伤害的角色", true).forResult();`,
+				`${pad}if (!damaged.bool) return;`,
+				`${pad}await damaged.targets[0].damage(${action.count}, player);`,
+			];
+		case 'gain':
+			return [
+				`${pad}const taken = await player`,
+				`${pad}\t.choosePlayerCard("he", "选择获得一张牌", true)`,
+				`${pad}\t.forResult();`,
+				`${pad}if (!taken.bool) return;`,
+				`${pad}await player.gain(taken.cards, "gain2");`,
+			];
+		case 'useCard':
+			return [
+				`${pad}const used = await player.chooseTarget("选择目标", true).forResult();`,
+				`${pad}if (!used.bool) return;`,
+				`${pad}await player.useCard({ name: "${action.card}" }, used.targets, false);`,
+			];
+		default:
+			return [];
+	}
+}
+
+/**
+ * Build one skill object source from a description and its categories.
+ * This is the deterministic path: every block is valid JavaScript and follows
+ * the engine's current async-content convention.
+ */
+function synthesizeSkill(form, skill, matched) {
+	const cats = skill.categories;
+	const actions = inferActions(skill.description);
+	const trigger = inferTrigger(skill.description);
+	const isLock = cats.includes('lock');
+	const isZhu = cats.includes('zhu') || form.isZhugong;
+	const isAwake = cats.includes('awake');
+	const isLimited = cats.includes('limited');
+	const isConvert = cats.includes('convert');
+	const isMission = cats.includes('mission');
+	const isGlobal = cats.includes('global');
+	const isEquip = cats.includes('equip');
+	const lines = [];
+	const indent = '\t\t\t';
+	const body = [];
+	for (const action of actions) body.push(...actionLines(action, indent));
+	// A 全局技 is a global trigger in this engine; there is no `global: true` field.
+	const triggerEvent = trigger ?? (isGlobal ? { global: 'useCard' } : null);
+
+	lines.push(`\t${skill.id}: {`);
+	if (triggerEvent !== null) {
+		const key = Object.keys(triggerEvent)[0];
+		lines.push(`\t\ttrigger: { ${key}: "${triggerEvent[key]}" },`);
+	} else {
+		lines.push('\t\tenable: "phaseUse",');
+		lines.push(`\t\tusable: 1,`);
+	}
+	if (isLock) lines.push('\t\tforced: true,');
+	if (isZhu) lines.push('\t\tzhuSkill: true,');
+	if (isEquip) lines.push('\t\tequipSkill: true,');
+	if (isLimited) {
+		lines.push('\t\tmark: true,');
+		lines.push('\t\tlimited: true,');
+		lines.push('\t\tinit(player) {');
+		lines.push(`\t\t\tplayer.storage["${skill.id}"] = false;`);
+		lines.push('\t\t},');
+	}
+	if (isAwake) {
+		lines.push('\t\tmark: true,');
+		lines.push('\t\tjuexingji: true,');
+		lines.push('\t\tskillAnimation: true,');
+		lines.push('\t\tanimationColor: "metal",');
+		lines.push('\t\tinit(player) {');
+		lines.push(`\t\t\tplayer.storage["${skill.id}"] = false;`);
+		lines.push('\t\t},');
+	}
+	if (isConvert) {
+		lines.push('\t\tmark: true,');
+		lines.push('\t\tzhuanhuanji: true,');
+		lines.push('\t\tinit(player) {');
+		lines.push(`\t\t\tplayer.storage["${skill.id}"] = false;`);
+		lines.push('\t\t},');
+	}
+	if (isMission) {
+		lines.push('\t\tmark: true,');
+		lines.push('\t\tdutySkill: true,');
+		lines.push('\t\tinit(player) {');
+		lines.push(`\t\t\tplayer.storage["${skill.id}"] = 0;`);
+		lines.push('\t\t},');
+	}
+	if (triggerEvent === null) {
+		const needsCards = actions.some((action) => action.kind === 'discard' || action.kind === 'useCard');
+		lines.push('');
+		lines.push('\t\tfilter(event, player) {');
+		lines.push(needsCards ? '\t\t\treturn player.countCards("he") > 0;' : '\t\t\treturn true;');
+		lines.push('\t\t},');
+	}
+	if (!isLock) {
+		lines.push('');
+		lines.push('\t\tasync cost(event, trigger, player) {');
+		lines.push(`\t\t\tevent.result = await player.chooseBool(get.prompt2(skillId)).set("ai", () => true).forResult();`);
+		lines.push('\t\t},');
+	}
+	lines.push('');
+	lines.push('\t\tasync content(event, trigger, player) {');
+	lines.push('\t\t\tconst skillId = ' + `"${skill.id}";`);
+	if (isLimited) {
+		lines.push(`\t\t\tif (player.storage[skillId]) return;`);
+		lines.push(`\t\t\tplayer.storage[skillId] = true;`);
+		lines.push(`\t\t\tplayer.awakenSkill(skillId);`);
+	}
+	if (isAwake) {
+		lines.push(`\t\t\tif (player.storage[skillId]) return;`);
+		lines.push(`\t\t\tplayer.storage[skillId] = true;`);
+		lines.push(`\t\t\tplayer.awakenSkill(skillId);`);
+	}
+	if (isConvert) {
+		lines.push(`\t\t\tplayer.storage[skillId] = !player.storage[skillId];`);
+		lines.push(`\t\t\tplayer.changeZhuanhuanji(skillId);`);
+	}
+	if (isMission) {
+		lines.push('\t\t\t// 使命技：先判成功，再判失败；两处条件按你的设定改写。');
+		lines.push(`\t\t\tif (player.storage[skillId] === 2) return;`);
+		lines.push(`\t\t\tplayer.storage[skillId] = 1;`);
+		lines.push(`\t\t\tplayer.markSkill(skillId);`);
+	}
+	lines.push(`\t\t\tplayer.logSkill(skillId);`);
+	lines.push(...body);
+	lines.push('\t\t},');
+	if (isLimited || isAwake) {
+		lines.push('');
+		lines.push('\t\tintro: {');
+		lines.push(`\t\t\tcontent: "limited",`);
+		lines.push('\t\t},');
+	}
+	lines.push('');
+	lines.push('\t\tai: {');
+	if (triggerEvent === null) {
+		lines.push('\t\t\torder: 1,');
+		lines.push('\t\t\tresult: { player: 1 },');
+	} else {
+		lines.push('\t\t\tfire: 0.6,');
+	}
+	lines.push('\t\t},');
+	lines.push('\t},');
+	const note = `${skill.name || skill.id}：按${
+		triggerEvent === null ? '出牌阶段主动技' : `触发技(${Object.values(triggerEvent)[0]})`
+	}模板生成${matched.length > 0 ? `，参考 ${matched[0].name}` : ''}`;
+	return { code: lines.join('\n'), note };
+}
+
+/** @returns the five pack files, generated without a model. */
+function synthesizeFiles(form) {
+	const characterLines = [];
+	const skillLines = [];
+	const translateLines = [];
+	const notes = [];
+	const warnings = [];
+	characterLines.push('const characters = {');
+	characterLines.push(`\t${form.characterId}: {`);
+	characterLines.push(`\t\tsex: "${form.sex}",`);
+	characterLines.push(`\t\tgroup: "${form.group}",`);
+	characterLines.push(`\t\thp: ${form.hp},`);
+	if (form.maxHp !== form.hp) characterLines.push(`\t\tmaxHp: ${form.maxHp},`);
+	if (form.hujia > 0) characterLines.push(`\t\thujia: ${form.hujia},`);
+	if (form.isZhugong) characterLines.push('\t\tisZhugong: true,');
+	characterLines.push(`\t\tskills: [${form.skills.map((skill) => `"${skill.id}"`).join(', ')}],`);
+	characterLines.push(`\t\tnames: "${characterTitle(form)}",`);
+	characterLines.push('\t},');
+	characterLines.push('};');
+	characterLines.push('');
+	characterLines.push('export default characters;');
+
+	translateLines.push('const translates = {');
+	translateLines.push(`\t${form.packName}: "${form.name}包",`);
+	translateLines.push(`\t${form.characterId}: "${form.name}",`);
+	if (form.prefix !== '') translateLines.push(`\t${form.characterId}_prefix: "${form.prefix}",`);
+	for (const skill of form.skills) {
+		const synthesized = synthesizeSkill(form, skill, []);
+		skillLines.push(synthesized.code);
+		notes.push(synthesized.note);
+		translateLines.push(`\t${skill.id}: "${skill.name || '技'}",`);
+		translateLines.push(`\t${skill.id}_info: "${skill.description.replace(/"/g, '\\"')}",`);
+	}
+	translateLines.push(`\t${form.packName}_default: "${form.name}组",`);
+	translateLines.push('};');
+	translateLines.push('');
+	translateLines.push('export default translates;');
+
+	const indexLines = [
+		'import { game } from "noname";',
+		'import characters from "./character.js";',
+		'import skills from "./skill.js";',
+		'import translates from "./translate.js";',
+		'import pinyins from "./pinyin.js";',
+		'',
+		'game.import("character", function () {',
+		'\treturn {',
+		`\t\tname: "${form.packName}",`,
+		'\t\tconnect: true,',
+		'\t\tcharacter: { ...characters },',
+		'\t\tskill: { ...skills },',
+		'\t\ttranslate: { ...translates },',
+		'\t\tpinyins: { ...pinyins },',
+		'\t\tcharacterSort: {',
+		`\t\t\t${form.packName}: { ${form.packName}_default: ["${form.characterId}"] },`,
+		'\t\t},',
+		'\t};',
+		'});',
+	];
+	const pinyinLines = ['const pinyins = {', `\t"${form.name}": [${form.pinyin.map((part) => `"${part}"`).join(', ')}],`, '};', '', 'export default pinyins;'];
+	if (form.pinyin.length === 0) warnings.push('未填写拼音，pinyin.js 只做了占位，多音字读音需要手动补。');
+	return {
+		files: {
+			'character.js': normalizeFile(characterLines.join('\n')),
+			'skill.js': normalizeFile(['import { lib, game, ui, get, ai, _status } from "noname";', '', 'const skills = {', ...skillLines, '};', '', 'export default skills;'].join('\n')),
+			'translate.js': normalizeFile(translateLines.join('\n')),
+			'index.js': normalizeFile(indexLines.join('\n')),
+			'pinyin.js': normalizeFile(pinyinLines.join('\n')),
+		},
+		notes,
+		warnings,
+	};
+}
+
+/* -------------------------------------------------------------------------- */
+/* Model generation                                                           */
+/* -------------------------------------------------------------------------- */
+
+/** @returns the model route the panel should use, or null. */
+function resolveModel(ctx) {
+	const service = ctx.get('agentDefaultModel');
+	if (service === undefined || typeof service.currentSelection !== 'function') return null;
+	try {
+		const selection = service.currentSelection();
+		if (typeof selection?.provider !== 'string' || typeof selection?.model !== 'string') return null;
+		if (selection.provider === '' || selection.model === '') return null;
+		return { provider: selection.provider, model: selection.model };
+	} catch {
+		return null;
+	}
+}
+
+/** @returns true for a usable `{ provider, model }` route. */
+function isRoute(value) {
+	return (
+		value !== null &&
+		typeof value === 'object' &&
+		typeof value.provider === 'string' &&
+		value.provider !== '' &&
+		typeof value.model === 'string' &&
+		value.model !== ''
+	);
+}
+
+/** The conventions every generated pack must follow. */
+const CONVENTIONS = `无名杀（Noname / 三国杀开源引擎）自制武将包的硬规范：
+1. 技能 content 一律写 \`async content(event, trigger, player) { ... }\`，参数三件套固定为 (event, trigger, player)；禁止旧式 step content、禁止 event.goto/redo；所有玩家操作都用 await。
+2. 触发技写 \`trigger: { player: "damageEnd" }\`（我方）/ \`{ source: "damageSource" }\` / \`{ global: "useCard" }\`；主动技写 \`enable: "phaseUse"\` + \`usable: 1\` + \`filter(event, player)\`。
+3. 发动时先 \`player.logSkill("<技能id>")\`；需要询问时用 \`get.prompt("<技能id>")\` / \`get.prompt2("<技能id>")\`。
+4. 可发动的触发技必须有 \`async cost(event, trigger, player)\`，里面 \`event.result = await player.chooseBool(...).forResult()\`；锁定技（forced: true）不写 cost。
+5. 每个技能都要有 \`ai\` 字段：主动技 \`{ order: 1, result: { player: 1 } }\`，触发技 \`{ fire: 0.6 }\`。
+6. translate 必须同时给出 包名、角色名、\`<技能id>\`（技能名）、\`<技能id>_info\`（描述原文）。缺 _info 的技能在游戏里不可用。
+7. index.js 用 \`game.import("character", function () { return {...} })\` 注册，绝对不能写 \`export const type = "character"\`，并且必须 \`import { game } from "noname";\`。
+8. 官方类别标记用真实字段：觉醒技 \`juexingji: true\`，限定技 \`limited: true\`，主公技 \`zhuSkill: true\`，转换技 \`zhuanhuanji: true\`（用 \`player.changeZhuanhuanji("<技能id>")\` 翻面），使命技 \`dutySkill: true\`，装备技 \`equipSkill: true\`，锁定技 \`forced: true\`；全局技靠 \`trigger: { global: "useCard" }\`，引擎里没有 \`global: true\` 这个字段。
+9. 只使用这些已在引擎源码出现的 API：player.draw / player.recover / player.damage / player.loseHp / player.gain / player.modedDiscard(cards) / player.chooseToDiscard / player.chooseBool / player.chooseTarget / player.choosePlayerCard / player.judge / player.useCard / player.awakenSkill / player.markSkill / player.changeZhuanhuanji / player.getCards("h") / player.countCards / player.isDamaged / game.hasPlayer / game.log / get.prompt / get.prompt2 / get.value / get.attitude / get.recoverEffect / get.player。不要杜撰方法名。
+10. files 必须**五项齐全**：character.js、skill.js、translate.js、index.js、pinyin.js。index.js 与 pinyin.js 最容易被漏掉，务必给出。pinyin.js 的键是武将中文名，值是拼音数组。`;
+
+/** @returns the prompt asking the model for one pack. */
+function buildPrompt(form, matches, snippets) {
+	const exampleBlocks = [];
+	const seen = new Set();
+	for (const item of matches) {
+		if (item.code === '' || seen.has(item.id)) continue;
+		seen.add(item.id);
+		exampleBlocks.push(`### 范例：${item.name}（${item.pack} · 相似度 ${item.score}）\n描述：${item.description}\n\`\`\`js\n${item.code}\n\`\`\``);
+	}
+	const core = (snippets ?? []).slice(0, 6).map((entry) => `### 公共写法：${entry.title}\n\`\`\`js\n${entry.code}\n\`\`\``);
+	const skillList = form.skills
+		.map(
+			(skill, position) =>
+				`${position + 1}. 技能名「${skill.name || '（未命名）'}」，id 固定为 \`${skill.id}\`，类别：${skill.categories.join('/') || '未勾选'}\n   描述：${skill.description}`,
+		)
+		.join('\n');
+	return `请为下列自制武将写一套完整的无名杀武将包文件。
+
+## 武将信息
+- 名称：${form.name}${form.prefix === '' ? '' : `（前缀 ${form.prefix}）`}
+- 角色 id（固定）：\`${form.characterId}\`
+- 包名（固定）：\`${form.packName}\`
+- 性别：${form.sex}；势力：${form.group}；体力：${form.hp}${form.maxHp === form.hp ? '' : `，体力上限：${form.maxHp}`}；护甲：${form.hujia}
+- 主公技载体：${form.isZhugong ? '是' : '否'}
+
+## 技能
+${skillList}
+
+## 参考范例（来自真实引擎代码，请模仿其结构与 API 用法）
+${exampleBlocks.join('\n\n') || '（没有命中范例，按硬规范与公共写法实现）'}
+
+## 公共写法
+${core.join('\n\n')}
+
+## 输出要求
+只输出一个 JSON 对象，不要代码块围栏、不要解释：
+{
+  "files": {
+    "character.js": "...完整源码...",
+    "skill.js": "...完整源码...",
+    "translate.js": "...完整源码...",
+    "index.js": "...完整源码...",
+    "pinyin.js": "...完整源码..."
+  },
+  "notes": ["技能1 判为锁定触发技，模仿了 xxx 的 damageEnd 结构", "..."],
+  "warnings": ["不确定的地方"]
+}
+每个文件都是可直接落盘的 ESM 源码：character.js 用 default export 角色表；skill.js 用 default export 技能表；translate.js 用 default export 文案表；pinyin.js 用 default export 拼音表；index.js 用 game.import 注册。技能 id 必须严格使用上面给定的 id。`;
+}
+
+/** The conventions an optimization pass must not break. */
+const OPTIMIZE_SYSTEM = `你在迭代一个已经能跑起来的无名杀（Noname / 三国杀开源引擎）自制武将包。
+
+硬约束：
+1. **不要改武将信息**：名称、前缀、势力、性别、体力、体力上限、护甲、技能 id、技能名一律保持不变；技能数量不变。
+2. 只修 bug 与逻辑：会让游戏报错、结算错误、AI 乱用、条件写反、漏掉 await、状态没重置、事件时机不对、描述与实现不一致——这些是本次的目标。
+3. 保留 \`async content(event, trigger, player)\` 规范；禁止 step content、禁止 event.goto/redo；所有玩家操作都要 await。
+4. 不要在这五个文件里写版本号、迭代记录、修改日志或任何与玩法无关的注释；版本号只存在于插件面板里。
+5. 只使用引擎真实存在的 API：player.draw / recover / damage / loseHp / gain / modedDiscard / chooseToDiscard / chooseBool / chooseTarget / choosePlayerCard / judge / useCard / awakenSkill / markSkill / changeZhuanhuanji / getCards / countCards / isDamaged / game.hasPlayer / game.log / get.prompt / get.prompt2 / get.value / get.attitude / get.recoverEffect / get.player。不要杜撰方法名。
+6. 每个技能要有 \`ai\` 字段；translate 必须有 \`<技能id>\` 与 \`<技能id>_info\`；index.js 用 \`game.import("character", ...)\` 且 \`import { game } from "noname";\`。
+7. 输出仍是那五个文件，键名不变；改动尽量小、可对照，不要整份重写风格。`;
+
+/** @returns the semver-ish version string bumped by one minor step. */
+function bumpVersion(version) {
+	const match = /^(\d+)\.(\d+)$/.exec(String(version ?? '1.0'));
+	if (match === null) return '1.1';
+	return `${match[1]}.${Number(match[2]) + 1}`;
+}
+
+/** @returns the prompt asking the model to fix an existing pack. */
+function buildOptimizePrompt(form, source, files, matches, hint) {
+	const blocks = PACK_FILES.filter((name) => typeof files[name] === 'string').map(
+		(name) => `### 现有 ${name}\n\`\`\`js\n${files[name]}\n\`\`\``,
+	);
+	const warnings = Array.isArray(source.warnings) ? source.warnings.slice(0, 12) : [];
+	const notes = Array.isArray(source.analysis?.notes) ? source.analysis.notes.slice(-6) : [];
+	const examples = matches
+		.slice(0, 3)
+		.map((item) => `### 参考：${item.name}（${item.pack}）\n${item.description}\n\`\`\`js\n${item.code}\n\`\`\``);
+	const asked = String(hint ?? '').trim();
+	return `请优化下面这套已经存在的无名杀武将包。
+
+## 武将信息（不要改动）
+- 名称：${form.name}${form.prefix === '' ? '' : `（前缀 ${form.prefix}）`}
+- 角色 id：\`${form.characterId}\`；包名：\`${form.packName}\`
+- 性别：${form.sex}；势力：${form.group}；体力：${form.hp}${form.maxHp === form.hp ? '' : `/${form.maxHp}`}；护甲：${form.hujia}
+- 技能：${form.skills.map((skill) => `「${skill.name}」(\`${skill.id}\`) 类别 ${skill.categories.join('/') || '未勾选'}`).join('、')}
+
+## 现有实现
+${blocks.join('\n\n')}
+
+## 已知问题（上一轮留下的告警）
+${warnings.length === 0 ? '（无）' : warnings.map((line) => `- ${line}`).join('\n')}
+
+## 上一轮的分析备注
+${notes.length === 0 ? '（无）' : notes.map((line) => `- ${line}`).join('\n')}
+
+## 这一轮要修的点
+${asked === '' ? '没有指定具体问题：请通读现有实现自查，修掉会导致运行时报错、结算错误或描述与实现不一致的地方；确实没有问题就把实现改得更稳妥（补 filter 边界、补状态重置、补 ai 判断），不要为了改动而改动。' : asked}
+
+## 参考范例（真实引擎代码，仅供对照写法）
+${examples.join('\n\n') || '（无）'}
+
+## 输出要求
+只输出一个 JSON 对象，不要代码块围栏、不要解释：
+{
+  "files": {
+    "character.js": "…完整源码…",
+    "skill.js": "…完整源码…",
+    "translate.js": "…完整源码…",
+    "index.js": "…完整源码…",
+    "pinyin.js": "…完整源码…"
+  },
+  "notes": ["这一版改了什么、为什么"],
+  "warnings": ["仍不确定的地方"]
+}
+五个文件都要给（内容可以是改动后的完整文件）。技能 id 与角色 id 必须与上面一致。`;
+}
+
+/** @returns one model reply as `{ text, usage }`. */
+async function streamOnce(llm, route, { system, user, signal }) {
+	let text = '';
+	let failure = null;
+	let usage = null;
+	const stream = llm.stream({
+		provider: route.provider,
+		model: route.model,
+		system,
+		messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
+		maxTokens: GENERATE_MAX_TOKENS,
+		signal,
+	});
+	for await (const chunk of stream) {
+		if (chunk === null || typeof chunk !== 'object') continue;
+		if (chunk.type === 'text-delta') {
+			text += chunk.text ?? '';
+			continue;
+		}
+		if (chunk.type === 'usage') {
+			usage = chunk.usage ?? null;
+			continue;
+		}
+		if (chunk.type === 'finish' && (chunk.reason?.kind === 'error' || chunk.reason?.kind === 'aborted')) {
+			failure = chunk.reason.failure ?? { message: '模型调用失败', code: 'UNKNOWN' };
+		}
+	}
+	if (failure !== null) {
+		const error = new ForgeError(String(failure.message ?? '模型调用失败'));
+		error.code = String(failure.code ?? 'UNKNOWN');
+		error.fatal = FATAL_CODES.has(error.code);
+		throw error;
+	}
+	if (text.trim() === '') throw new ForgeError('模型返回了空内容');
+	return { text, usage };
+}
+
+/** @returns the first JSON object in a model reply, or null. */
+function extractJson(text) {
+	// A fenced block is the shape models reach for first, so trust it when present.
+	const fence = /```(?:json)?\s*\n([\s\S]*?)```/i.exec(text);
+	if (fence !== null) {
+		const inner = fence[1].trim();
+		if (inner.startsWith('{')) {
+			try {
+				const value = JSON.parse(inner);
+				if (value !== null && typeof value === 'object') return value;
+			} catch {
+				// Fall through to the balanced-object scan below.
+			}
+		}
+	}
+	const start = text.indexOf('{');
+	if (start === -1) return null;
+	let depth = 0;
+	let mode = 'code';
+	for (let index = start; index < text.length; index += 1) {
+		const char = text[index];
+		const next = text[index + 1];
+		if (mode === 'code') {
+			if (char === '"') {
+				mode = 'string';
+				continue;
+			}
+			if (char === '{') depth += 1;
+			else if (char === '}') {
+				depth -= 1;
+				if (depth === 0) {
+					try {
+						const value = JSON.parse(text.slice(start, index + 1));
+						return value !== null && typeof value === 'object' ? value : null;
+					} catch {
+						return null;
+					}
+				}
+			}
+			continue;
+		}
+		if (char === '\\') {
+			index += 1;
+			continue;
+		}
+		if (char === '"') mode = 'code';
+	}
+	return null;
+}
+
+/** @returns true when the braces, brackets and parens of one source balance. */
+function balances(text) {
+	const stack = [];
+	let mode = 'code';
+	for (let index = 0; index < text.length; index += 1) {
+		const char = text[index];
+		const next = text[index + 1];
+		if (mode === 'code') {
+			if (char === '/' && next === '/') {
+				mode = 'line';
+				index += 1;
+				continue;
+			}
+			if (char === '/' && next === '*') {
+				mode = 'block';
+				index += 1;
+				continue;
+			}
+			if (char === '"' || char === "'" || char === '`') {
+				mode = char;
+				continue;
+			}
+			if (char === '{' || char === '[' || char === '(') stack.push(char);
+			else if (char === '}' || char === ']' || char === ')') {
+				const open = stack.pop();
+				if (open === undefined) return false;
+				const pair = `${open}${char}`;
+				if (pair !== '{}' && pair !== '[]' && pair !== '()') return false;
+			}
+			continue;
+		}
+		if (mode === 'line') {
+			if (char === '\n') mode = 'code';
+			continue;
+		}
+		if (mode === 'block') {
+			if (char === '*' && next === '/') {
+				mode = 'code';
+				index += 1;
+			}
+			continue;
+		}
+		if (char === '\\') {
+			index += 1;
+			continue;
+		}
+		if (char === mode) mode = 'code';
+	}
+	return stack.length === 0;
+}
+
+/** @returns a short reason when one generated file looks unusable. */
+function inspectFile(name, text, form) {
+	if (typeof text !== 'string' || text.trim() === '') return '内容为空';
+	if (!balances(text)) return '括号不配对';
+	// The pack entry registers through game.import and must not have a default export.
+	if (name !== 'index.js' && !/export\s+default/.test(text)) return '缺少 export default';
+	if (name === 'skill.js') {
+		for (const skill of form.skills) {
+			if (!text.includes(skill.id)) return `缺少技能 ${skill.id}`;
+		}
+		if (!text.includes('async content(')) return '没有 async content(event, trigger, player)';
+	}
+	if (name === 'translate.js') {
+		for (const skill of form.skills) {
+			if (!text.includes(`${skill.id}_info`)) return `缺少 ${skill.id}_info`;
+		}
+	}
+	if (name === 'index.js') {
+		if (!/game\.import\s*\(\s*["']character["']/.test(text)) return '没有用 game.import("character", ...) 注册';
+		if (!/from\s+["']noname["']/.test(text)) return '缺少 from "noname" 的导入';
+		if (text.includes('export const type')) return '出现了 export const type';
+	}
+	if (name === 'character.js' && !text.includes(form.characterId)) return `缺少角色 ${form.characterId}`;
+	if (name === 'pinyin.js' && !text.includes(form.name)) return `pinyin.js 没有「${form.name}」这条读音`;
+	return null;
+}
+
+/**
+ * Flag code patterns that compile but usually crash or no-op at runtime.
+ * @returns one warning line per suspicion.
+ */
+function smellWarnings(text) {
+	const out = [];
+	if (/\bevent\.target\b/.test(text) && !/selectTarget|filterTarget|chooseTarget|choosePlayerCard/.test(text)) {
+		out.push('技能用了 event.target，但没有 selectTarget / filterTarget / chooseTarget 声明，运行时很可能是 undefined。');
+	}
+	if (/\bevent\.cards\b/.test(text) && !/chooseToUse|chooseToRespond|chooseButton|selectCard|selectTarget|filterCard|position:\s*['"](he|h|e)['"]|cards:\s*\[/.test(text)) {
+		out.push('技能用了 event.cards，但没有对应的选牌声明，运行时可能是空数组。');
+	}
+	return out;
+}
+
+/**
+ * Add the sort-group line the character list needs when a model omitted it.
+ * @returns the patched text and whether a line was added.
+ */function ensureGroupLine(text, form) {
+	if (text.includes(`${form.packName}_default`)) return { text, added: false };
+	const close = text.lastIndexOf('}');
+	if (close === -1) return { text, added: false };
+	const line = `\t${form.packName}_default: "${form.name}组",\n`;
+	return { text: `${text.slice(0, close)}${line}${text.slice(close)}`, added: true };
+}
+
+/** @returns generated files, or null when the model output is unusable. */
+function acceptModelFiles(value, form) {	if (value === null || typeof value !== 'object') return null;
+	const files = value.files;
+	if (files === null || typeof files !== 'object') return null;
+	const accepted = {};
+	for (const name of PACK_FILES) {
+		const text = files[name];
+		if (typeof text !== 'string') continue;
+		if (inspectFile(name, text, form) !== null) continue;
+		accepted[name] = normalizeFile(text);
+	}
+	if (accepted['skill.js'] === undefined) return null;
+	const warnings = [];
+	if (accepted['translate.js'] !== undefined) {
+		const patched = ensureGroupLine(accepted['translate.js'], form);
+		accepted['translate.js'] = patched.text;
+		if (patched.added) warnings.push('translate.js 缺少分组名，已补上。');
+	}
+	return {
+		files: accepted,
+		notes: Array.isArray(value.notes) ? value.notes.map((note) => String(note)).slice(0, 20) : [],
+		warnings: [...(Array.isArray(value.warnings) ? value.warnings.map((note) => String(note)).slice(0, 20) : []), ...warnings],
+	};
+}
+
+/**
+ * Write one pack with the model, falling back to the templates.
+ *
+ * An `override` prompt is the optimization path: there the pack already exists,
+ * so a failed model call must report the failure instead of rewriting it from a
+ * template.
+ * @returns `{ files, notes, warnings, generator, usage }`
+ */
+async function generateFiles(ctx, form, matches, snippets, signal, route, override) {
+	const template = synthesizeFiles(form);
+	const llm = ctx.get('llm');
+	const optimizing = override !== null && override !== undefined;
+	if (route === null || route === undefined || typeof llm?.stream !== 'function') {
+		if (optimizing) throw new ForgeError('优化需要可用的模型，当前没有检测到可用的模型路由');
+		return { ...template, generator: 'template', usage: null, warnings: [...template.warnings, '当前没有可用的默认模型，已用内置模板生成。'] };
+	}
+	const system = optimizing ? override.system : CONVENTIONS;
+	const user = optimizing ? override.user : buildPrompt(form, matches, snippets);
+	let lastError = null;
+	for (let attempt = 0; attempt < CALL_ATTEMPTS; attempt += 1) {
+		try {
+			const reply = await streamOnce(llm, route, { system, user, signal });
+			const parsed = extractJson(reply.text);
+			const accepted = acceptModelFiles(parsed, form);
+			if (accepted === null) {
+				lastError = new ForgeError('模型输出无法通过校验');
+				continue;
+			}
+			const merged = {};
+			for (const name of PACK_FILES) merged[name] = accepted.files[name] ?? template.files[name];
+			const smells = smellWarnings(merged['skill.js'] ?? '');
+			const warnings = [...accepted.warnings, ...template.warnings, ...smells];
+			for (const name of PACK_FILES) {
+				if (accepted.files[name] === undefined) warnings.push(`模型没有给出可用的 ${name}，已用模板补齐。`);
+			}
+			return {
+				files: merged,
+				notes: accepted.notes,
+				warnings,
+				generator: 'ai',
+				usage: reply.usage,
+			};
+		} catch (error) {
+			lastError = error;
+			if (error?.fatal === true) break;
+			await delay(1200 * (attempt + 1));
+		}
+	}
+	if (optimizing) throw new ForgeError(`模型没有给出可用的优化结果（${lastError?.message ?? '未知原因'}）`);
+	return {
+		...template,
+		generator: 'template',
+		usage: null,
+		warnings: [...template.warnings, `模型生成失败（${lastError?.message ?? '未知原因'}），已用内置模板生成。`],
+	};
+}
+
+/** @returns how to run one bundled node script under this runtime. */
+function nodeCommand(script, args) {
+	// The desktop app runs on Electron: ELECTRON_RUN_AS_NODE turns its binary back into node.
+	const env = process.versions.electron === undefined ? process.env : { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+	return { command: process.execPath, args: [script, ...args], env };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Workspace and records                                                      */
+/* -------------------------------------------------------------------------- */
+
+/** @returns the plugin settings document. */
+function loadSettings(logger) {
+	const stored = readJson(join(dataDir(), 'settings.json'), logger);
+	const value = stored !== null && typeof stored === 'object' ? stored : {};
+	return {
+		version: 1,
+		workspace: typeof value.workspace === 'string' && value.workspace !== '' ? value.workspace : null,
+		nonameRoot: typeof value.nonameRoot === 'string' && value.nonameRoot !== '' ? value.nonameRoot : DEFAULT_NONAME,
+		model: isRoute(value.model) ? { provider: value.model.provider, model: value.model.model } : null,
+	};
+}
+
+/** Persist the settings document. */
+function saveSettings(settings) {
+	writeJson(join(dataDir(), 'settings.json'), { version: 1, ...settings });
+}
+
+/** @returns the cumulative model usage counters. */
+function loadUsage(logger) {
+	const stored = readJson(join(dataDir(), 'usage.json'), logger);
+	const value = stored !== null && typeof stored === 'object' ? stored : {};
+	return {
+		calls: Number(value.calls) || 0,
+		inputTokens: Number(value.inputTokens) || 0,
+		outputTokens: Number(value.outputTokens) || 0,
+		cacheReadTokens: Number(value.cacheReadTokens) || 0,
+		cacheWriteTokens: Number(value.cacheWriteTokens) || 0,
+		lastUpdated: typeof value.lastUpdated === 'string' ? value.lastUpdated : '',
+	};
+}
+
+/** Fold one model call's usage into the persisted counters. */
+function addUsage(logger, usage) {
+	if (usage === null || usage === undefined) return loadUsage(logger);
+	const total = loadUsage(logger);
+	const pick = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+	total.calls += 1;
+	total.inputTokens += pick(usage.inputTokens);
+	total.outputTokens += pick(usage.outputTokens);
+	total.cacheReadTokens += pick(usage.cacheReadTokens);
+	total.cacheWriteTokens += pick(usage.cacheWriteTokens);
+	total.lastUpdated = new Date().toISOString();
+	writeJson(join(dataDir(), 'usage.json'), total);
+	return total;
+}
+
+/** @returns the cache hit rate of one usage document, in percent. */
+function cacheHitRate(usage) {
+	const input = Number(usage?.inputTokens) || 0;
+	const read = Number(usage?.cacheReadTokens) || 0;
+	if (input <= 0) return 0;
+	return Math.min(100, Math.round((read / input) * 1000) / 10);
+}
+
+/**
+ * Look for a Noname checkout near a folder the user picked.
+ * Only a handful of bounded places are probed, so this never walks a drive.
+ * @returns `{ path, candidates }` where `path` is '' when nothing was found.
+ */
+function detectNoname(base) {
+	const candidates = [];
+	const bases = [base, dirname(resolve(base || '.')), process.cwd()];
+	for (const root of bases) {
+		if (typeof root !== 'string' || root === '') continue;
+		candidates.push(join(root, 'noname'));
+		candidates.push(join(root, '..', 'noname'));
+		candidates.push(root);
+	}
+	const seen = new Set();
+	for (const candidate of candidates) {
+		const path = resolve(candidate);
+		if (seen.has(path)) continue;
+		seen.add(path);
+		if (isFile(join(path, 'apps', 'core', 'game', 'package.js'))) return { path, candidates: [...seen] };
+	}
+	return { path: '', candidates: [...seen] };
+}
+
+/** Create the three workspace folders when missing. */
+function ensureWorkspace(path) {
+	if (typeof path !== 'string' || path.trim() === '') throw new ForgeError('工作区路径为空');
+	const root = resolve(path);
+	if (!existsSync(root)) mkdirSync(root, { recursive: true });
+	if (!statSync(root).isDirectory()) throw new ForgeError('工作区路径不是文件夹');
+	for (const folder of Object.values(FOLDERS)) mkdirSync(join(root, folder), { recursive: true });
+	return root;
+}
+
+/** @returns the status folder path inside the workspace. */
+function statusDir(workspace, status) {
+	return join(workspace, FOLDERS[status] ?? FOLDERS.working);
+}
+
+/** @returns the directory of one record. */
+function recordDir(workspace, status, id) {
+	return join(statusDir(workspace, status), String(id));
+}
+
+/** @returns every record directory with its status. */
+function scanRecords(workspace) {
+	const out = [];
+	if (workspace === null) return out;
+	for (const status of Object.keys(FOLDERS)) {
+		const dir = statusDir(workspace, status);
+		let entries = [];
+		try {
+			entries = readdirSync(dir, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const entry of entries) {
+			if (!entry.isDirectory()) continue;
+			out.push({ id: entry.name, status, dir: join(dir, entry.name) });
+		}
+	}
+	return out;
+}
+
+/** @returns the stored record document, or null. */
+function readRecord(entry, logger) {
+	const document = readJson(join(entry.dir, 'record.json'), logger);
+	if (document === null || typeof document !== 'object') return null;
+	return { ...document, id: entry.id, status: entry.status };
+}
+
+/** @returns the display version of one record; legacy records only stored a schema number. */
+function displayVersion(record) {
+	const raw = record?.version;
+	if (typeof raw === 'string' && /^\d+\.\d+$/.test(raw)) return raw;
+	return '1.0';
+}
+
+/** @returns the panel-facing view of one record. */
+function recordMeta(record) {
+	const portrait = isFile(join(record.__dir ?? '', 'portrait.png'));
+	return {
+		id: record.id,
+		name: String(record.name ?? ''),
+		title: String(record.title ?? ''),
+		sex: String(record.sex ?? ''),
+		sexCustom: String(record.sexCustom ?? ''),
+		group: String(record.group ?? ''),
+		hp: Number(record.hp) || 0,
+		maxHp: Number(record.maxHp) || 0,
+		hujia: Number(record.hujia) || 0,
+		status: record.status,
+		skillCount: Array.isArray(record.ids?.skills) ? record.ids.skills.length : 0,
+		skills: formSkillNames(record),
+		portrait,
+		generator: String(record.generator ?? 'template'),
+		version: displayVersion(record),
+		iteration: Number(record.iteration) || 0,
+		parentId: record.parentId === null || record.parentId === undefined ? null : String(record.parentId),
+		parentVersion: (() => {
+			const raw = record.basedOnVersion;
+			return typeof raw === 'string' && /^\d+\.\d+$/.test(raw) ? raw : null;
+		})(),
+		rootId: String(record.rootId ?? record.id ?? ''),
+		createdAt: String(record.createdAt ?? ''),
+		updatedAt: String(record.updatedAt ?? ''),
+	};
+}
+
+/** @returns the display names of a record's skills. */
+function formSkillNames(record) {
+	const skills = record?.form?.skills;
+	if (!Array.isArray(skills)) return [];
+	return skills.map((skill) => String(skill?.name ?? '')).filter((name) => name !== '');
+}
+
+/** @returns every record, newest first, with its directory attached. */
+function listRecords(workspace, logger) {
+	const out = [];
+	for (const entry of scanRecords(workspace)) {
+		const record = readRecord(entry, logger);
+		if (record === null) continue;
+		record.__dir = entry.dir;
+		out.push(record);
+	}
+	out.sort((left, right) => String(right.createdAt ?? '').localeCompare(String(left.createdAt ?? '')));
+	return out;
+}
+
+/** @returns counts per status folder, keyed for the panel. */
+function recordCounts(workspace, logger) {
+	const counts = { working: 0, history: 0, favorites: 0 };
+	for (const record of listRecords(workspace, logger)) {
+		if (record.status === 'favorite') counts.favorites += 1;
+		else if (counts[record.status] !== undefined) counts[record.status] += 1;
+	}
+	return counts;
+}
+
+/**
+ * Delete the oldest history records beyond the limit.
+ * @returns the names of the records that were removed.
+ */
+function pruneHistory(workspace, logger) {
+	const list = listRecords(workspace, logger).filter((record) => record.status === 'history');
+	const removed = [];
+	const drop = (record) => {
+		try {
+			rmSync(record.__dir, { recursive: true, force: true });
+			removed.push(`${String(record.name ?? record.id)} V${displayVersion(record)}`);
+		} catch (error) {
+			logger?.warn('dsh-noname: cannot prune %s (%s)', record.__dir, error?.message ?? error);
+		}
+	};
+	// The 30-record cap counts first versions only: an iteration is the only way
+	// back from a bad rewrite, so the cap must not quietly delete it.
+	const roots = list.filter((record) => (Number(record.iteration) || 0) === 0);
+	// One lineage keeps its newest versions up to this limit.
+	const byLineage = new Map();
+	for (const record of list.filter((item) => (Number(item.iteration) || 0) > 0)) {
+		const key = String(record.rootId ?? record.id);
+		if (!byLineage.has(key)) byLineage.set(key, []);
+		byLineage.get(key).push(record);
+	}
+	for (const versions of byLineage.values()) for (const record of versions.slice(VERSION_LIMIT)) drop(record);
+	let overflow = roots.length - HISTORY_LIMIT;
+	if (overflow <= 0) return removed;
+	// Roots that still own versions are evicted last: deleting one would orphan
+	// the very versions that make a rollback possible.
+	const oldestFirst = roots.slice().reverse();
+	const lineageFree = oldestFirst.filter((record) => !byLineage.has(record.id));
+	for (const record of lineageFree) {
+		if (overflow <= 0) break;
+		drop(record);
+		overflow -= 1;
+	}
+	for (const record of oldestFirst) {
+		if (overflow <= 0) break;
+		if (!byLineage.has(record.id)) continue;
+		// Only now does a whole lineage go, so the folder never holds orphans.
+		for (const version of byLineage.get(record.id)) drop(version);
+		drop(record);
+		overflow -= 1;
+	}
+	return removed;
+}
+
+/** @returns the record with its status, or null. */
+function findRecord(workspace, id, logger) {
+	for (const record of listRecords(workspace, logger)) if (record.id === String(id)) return record;
+	return null;
+}
+
+/**
+ * Move one record to another status folder.
+ *
+ * Favoriting remembers where the record came from, so `restore` puts a draft
+ * back into 制作中 instead of pushing it into the 30-record history.
+ * @returns the moved record.
+ */
+function moveRecord(workspace, record, status, logger) {
+	let target = status;
+	if (status === 'restore') {
+		const origin = record.origin;
+		target = FOLDERS[origin] !== undefined && origin !== 'favorite' ? origin : 'history';
+	}
+	if (FOLDERS[target] === undefined || target === record.status) return record;
+	const path = recordDir(workspace, target, record.id);
+	mkdirSync(dirname(path), { recursive: true });
+	if (existsSync(path)) rmSync(path, { recursive: true, force: true });
+	renameSync(record.__dir, path);
+	const next = { ...record, status: target, __dir: path, updatedAt: new Date().toISOString() };
+	if (target === 'favorite' && record.status !== 'favorite') next.origin = record.status;
+	if (target !== 'favorite') delete next.origin;
+	writeJson(join(path, 'record.json'), stripRuntime(next));
+	return next;
+}
+
+/** Remove the runtime-only fields before persisting. */
+function stripRuntime(record) {
+	const copy = { ...record };
+	delete copy.__dir;
+	return copy;
+}
+
+/** @returns the parsed data-url payload. */
+function parseDataUrl(dataUrl) {
+	const match = /^data:(image\/[a-z+]+);base64,(.+)$/i.exec(String(dataUrl ?? ''));
+	if (match === null) throw new ForgeError('立绘不是合法 data URL');
+	const buffer = Buffer.from(match[2], 'base64');
+	if (buffer.length === 0) throw new ForgeError('立绘内容为空');
+	if (buffer.length > PORTRAIT_LIMIT) throw new ForgeError('立绘超过 8 MB');
+	return { mediaType: match[1], buffer };
+}
+
+/** @returns the PNG dimensions read from the IHDR chunk. */
+function pngSize(buffer) {
+	if (buffer.length < 24) return null;
+	if (buffer[0] !== 0x89 || buffer[1] !== 0x50) return null;
+	return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Install into the Noname checkout                                           */
+/* -------------------------------------------------------------------------- */
+
+/** @returns the pack directory path inside the checkout. */
+function packTarget(nonameRoot, pack) {
+	return join(nonameRoot, 'apps', 'core', 'character', pack);
+}
+
+/** Insert the pack into `game/package.js` when missing. */
+function registerPackage(nonameRoot, pack, packTitle) {
+	const file = join(nonameRoot, 'apps', 'core', 'game', 'package.js');
+	if (!isFile(file)) return { registered: false, reason: '没有找到 apps/core/game/package.js' };
+	let text = readFileSync(file, 'utf8');
+	if (new RegExp(`^\\s*${pack}\\s*:`, 'm').test(text)) return { registered: true, reason: '包名已存在，未改动' };
+	const anchor = /character:\s*\{/;
+	const match = anchor.exec(text);
+	if (match === null) return { registered: false, reason: 'package.js 里没有 character 表' };
+	const insertAt = text.indexOf('{', match.index) + 1;
+	const line = `\n\t\t${pack}: "${packTitle}",`;
+	text = `${text.slice(0, insertAt)}${line}${text.slice(insertAt)}`;
+	writeFileSync(file, text, 'utf8');
+	return { registered: true, reason: '已写入 package.js' };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Route                                                                      */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Register the panel route and the agent tools.
+ * @param ctx - the plugin's scoped context.
+ */
+export function apply(ctx) {
+	const settings = loadSettings(ctx.logger);
+	let workspace = settings.workspace !== null && existsSync(settings.workspace) ? settings.workspace : null;
+	if (workspace !== null) {
+		try {
+			workspace = ensureWorkspace(workspace);
+		} catch (error) {
+			ctx.logger?.warn('dsh-noname: workspace unusable (%s)', error?.message ?? error);
+			workspace = null;
+		}
+	}
+
+	/** @returns the reference library, or null. */
+	const library = () => loadLibrary(ctx.logger);
+
+	/** Generation jobs, so a panel that leaves keeps its work running. */
+	const jobs = new Map();
+
+	/** @returns the file holding the half-filled form. */
+	const draftPath = () => join(dataDir(), 'draft.json');
+
+	/** @returns the file holding the draft portrait. */
+	const draftPortraitPath = () => join(dataDir(), 'draft.png');
+
+	/** @returns the stored draft form, or null. */
+	const loadDraft = () => {
+		const stored = readJson(draftPath(), ctx.logger);
+		return stored !== null && typeof stored.form === 'object' && stored.form !== null ? stored.form : null;
+	};
+
+	/** Keep a working draft so a half-filled form survives a panel switch. */
+	const saveDraft = (form) => {
+		if (form === null || form === undefined) {
+			rmSync(draftPath(), { force: true });
+			return;
+		}
+		writeJson(draftPath(), { version: 1, savedAt: new Date().toISOString(), form });
+	};
+
+	/** @returns the short view of one job. */
+	const jobBrief = (job) => ({
+		id: job.id,
+		kind: job.kind,
+		status: job.status,
+		stage: job.stage,
+		name: job.name,
+		startedAt: job.startedAt,
+		recordId: job.result?.id ?? null,
+	});
+
+	/** @returns the full view of one job, including a finished payload. */
+	const jobView = (job) => ({ ...jobBrief(job), error: job.error, result: job.status === 'done' ? job.result : null });
+
+	/** Drop the oldest finished jobs beyond the keep limit. */
+	const pruneJobs = () => {
+		const finished = [...jobs.values()].filter((job) => job.status !== 'running');
+		if (finished.length <= JOB_KEEP) return;
+		for (const job of finished.slice(0, finished.length - JOB_KEEP)) jobs.delete(job.id);
+	};
+
+	/**
+	 * Run one background task.
+	 *
+	 * The work never belongs to the HTTP request: closing the panel, switching
+	 * tabs, or reloading the page leaves it running, and the panel re-attaches
+	 * through `GET /job?id=`.
+	 * @returns the live job record.
+	 */
+	const startTask = (options, runner) => {
+		const id = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+		const controller = new AbortController();
+		const job = {
+			id,
+			kind: options.kind ?? 'generate',
+			status: 'running',
+			stage: options.stage ?? 'matching',
+			name: String(options.name ?? ''),
+			startedAt: new Date().toISOString(),
+			abort: controller,
+			result: null,
+			error: null,
+		};
+		jobs.set(id, job);
+		pruneJobs();
+		// A job outlives the request that started it, so it needs its own ceiling.
+		const guard = setTimeout(() => controller.abort(), JOB_TIMEOUT_MS);
+		(async () => {
+			try {
+				job.result = await runner(controller.signal, (stage) => {
+					job.stage = stage;
+				});
+				job.status = 'done';
+				if (options.clearDraft === true) {
+					// The form became a record, so the draft has done its job.
+					saveDraft(null);
+					rmSync(draftPortraitPath(), { force: true });
+				}
+			} catch (error) {
+				job.status = controller.signal.aborted ? 'cancelled' : 'error';
+				job.error = String(error?.message ?? error);
+				ctx.logger?.warn('dsh-noname: %s job %s ended (%s)', job.kind, id, job.error);
+			} finally {
+				clearTimeout(guard);
+			}
+		})();
+		return job;
+	};
+
+	/** @returns the background job that generates one new character. */
+	const startJob = (rawForm) =>
+		startTask({ kind: 'generate', name: rawForm?.name, clearDraft: true }, (signal, report) => runGenerate(rawForm, signal, report));
+
+	/** @returns the background job that iterates one existing record. */
+	const startOptimizeJob = (source, options) =>
+		startTask({ kind: 'optimize', name: source.name, stage: 'matching' }, (signal, report) => optimizeRecord(source, options, signal, report));
+
+	/** @returns the model route this panel uses: the plugin's own choice, else the DSH default. */
+	const effectiveRoute = () => (isRoute(settings.model) ? settings.model : resolveModel(ctx));
+
+	/** @returns the state payload shared by several endpoints. */
+	const statePayload = () => {
+		const lib = library();
+		const route = effectiveRoute();
+		return {
+			ok: true,
+			workspace:
+				workspace === null
+					? { path: '', ready: false, counts: { working: 0, history: 0, favorites: 0 } }
+					: { path: workspace, ready: true, counts: recordCounts(workspace, ctx.logger) },
+			nonameRoot: settings.nonameRoot,
+			nonameFound: settings.nonameRoot !== '' && existsSync(join(settings.nonameRoot, 'apps', 'core')),
+			library:
+				lib === null
+					? { version: 0, generatedAt: '', skillsTotal: 0, categories: [] }
+					: {
+							version: Number(lib.version) || 1,
+							generatedAt: String(lib.generatedAt ?? ''),
+							skillsTotal: Number(lib.source?.skillsTotal ?? lib.index?.length ?? 0),
+							categories: categoryDirectory(lib),
+						},
+			model: route === null ? null : { ...route, label: String(route.model) },
+			usage: (() => {
+				const total = loadUsage(ctx.logger);
+				return { ...total, hitRate: cacheHitRate(total) };
+			})(),
+			pluginVersion: PLUGIN_VERSION,
+			records: workspace === null ? [] : listRecords(workspace, ctx.logger).map(recordMeta),
+			draft: loadDraft(),
+			draftPortrait: isFile(draftPortraitPath()),
+			jobs: [...jobs.values()].filter((job) => job.status === 'running').map(jobBrief),
+		};
+	};
+
+	/** Run one generation and persist the result as a draft. */
+	const runGenerate = async (rawForm, signal, report) => {
+		const normalized = normalizeForm(rawForm);
+		if (!normalized.ok) throw new ForgeError(normalized.error);
+		if (workspace === null) throw new ForgeError('请先选择工作区文件夹');
+		const form = normalized.form;
+		if (report !== undefined) report('matching');
+		const lib = library();
+		const matches = [];
+		const perSkillNotes = [];
+		for (const skill of form.skills) {
+			const found = matchSkills(lib, skill.description, skill.categories, settings.nonameRoot, 4);
+			for (const item of found) matches.push(item);
+			const top = found[0];
+			perSkillNotes.push(
+				top === undefined
+					? `${skill.id}：参考库里没有明显相似范例，按类别模板实现`
+					: `${skill.id}：最接近 ${top.name}（${top.pack}，${top.score}），类别 ${skill.categories.join('/') || '未勾选'}`,
+			);
+		}
+		const unique = [];
+		const seen = new Set();
+		for (const item of matches) {
+			if (seen.has(item.id)) continue;
+			seen.add(item.id);
+			unique.push(item);
+		}
+		if (report !== undefined) report('generating');
+		const generated = await generateFiles(ctx, form, unique.slice(0, 8), lib?.snippets?.core ?? [], signal, effectiveRoute());
+		if (signal?.aborted) throw new ForgeError('生成已取消，没有写入任何文件');
+		if (!form.groupKnown) {
+			generated.warnings.push(`势力「${form.group}」不是引擎内置势力，游戏里可能还需要额外的势力注册才能正确显示。`);
+		}
+		if (form.sexCustom !== '') {
+			generated.warnings.push(`自定义性别「${form.sexCustom}」在引擎里按 ${form.sex} 落库（引擎只认 male/female/double/none），展示文本已写进记录。`);
+		}
+		if ((Number(form.zhuTrimmed) || 0) > 0) {
+			generated.warnings.push(`主公技每个武将只能有一个，另外 ${form.zhuTrimmed} 个已按普通技能处理。`);
+		}
+		const id = newRecordId();
+		const dir = recordDir(workspace, 'working', id);
+		if (report !== undefined) report('writing');
+		mkdirSync(dir, { recursive: true });
+		for (const file of PACK_FILES) writeFileSync(join(dir, file), generated.files[file] ?? '', 'utf8');
+		if (form.portraitDataUrl !== '') {
+			try {
+				const payload = parseDataUrl(form.portraitDataUrl);
+				writeFileSync(join(dir, 'portrait.png'), payload.buffer);
+			} catch (error) {
+				generated.warnings.push(`立绘未保存：${error?.message ?? error}`);
+			}
+		}
+		const now = new Date().toISOString();
+		const record = {
+			version: 1,
+			id,
+			name: form.name,
+			title: form.prefix === '' ? '无名杀·自制' : `${form.prefix}·无名杀`,
+			sex: form.sex,
+			sexCustom: form.sexCustom,
+			group: form.group,
+			hp: form.hp,
+			maxHp: form.maxHp,
+			hujia: form.hujia,
+			isZhugong: form.isZhugong,
+			status: 'working',
+			generator: generated.generator,
+			createdAt: now,
+			updatedAt: now,
+			// The version is plugin bookkeeping; it never appears in the generated files.
+			version: '1.0',
+			iteration: 0,
+			parentId: null,
+			rootId: id,
+			form,
+			ids: { pack: form.packName, character: form.characterId, skills: form.skills.map((skill) => skill.id) },
+			files: PACK_FILES.slice(),
+			analysis: {
+				categories: [...new Set(form.skills.flatMap((skill) => skill.categories))],
+				matches: unique.slice(0, 8).map((item) => ({ id: item.id, name: item.name, pack: item.pack, score: item.score })),
+				notes: [...generated.notes, ...perSkillNotes],
+				generator: generated.generator,
+			},
+			warnings: generated.warnings,
+		};
+		writeJson(join(dir, 'record.json'), record);
+		const pruned = pruneHistory(workspace, ctx.logger);
+		const usageTotal = addUsage(ctx.logger, generated.usage);
+		let installed = null;
+		if (form.autoInstall) {
+			try {
+				installed = installRecord({ ...record, __dir: dir }, {});
+			} catch (error) {
+				generated.warnings.push(`自动安装失败：${error?.message ?? error}`);
+				record.warnings = generated.warnings;
+				writeJson(join(dir, 'record.json'), record);
+			}
+		}
+		return {
+			ok: true,
+			id,
+			pruned,
+			record: recordMeta({ ...record, __dir: dir }),
+			analysis: record.analysis,
+			files: generated.files,
+			warnings: generated.warnings,
+			usage: generated.usage ?? null,
+			usageTotal,
+			installed,
+		};
+	};
+
+	/**
+	 * Copy one record into the Noname checkout and register its pack.
+	 * @param record - a record as returned by `findRecord`.
+	 * @param options - `{ packName?: string, portraitJpeg?: string }`.
+	 * @returns `{ packDir, charId, packageRegistered, steps }`.
+	 */
+	const installRecord = (record, options = {}) => {
+		if (settings.nonameRoot === '' || !existsSync(join(settings.nonameRoot, 'apps', 'core'))) {
+			throw new ForgeError(
+				`没有找到无名杀源码目录（当前：${settings.nonameRoot === '' ? '未设置' : settings.nonameRoot}）；在面板顶部选择或填写源码目录后再试`,
+			);
+		}
+		const pack = idSafe(options.packName ?? record.ids?.pack ?? record.form?.packName);
+		if (pack === '') throw new ForgeError('包名不合法');
+		const target = packTarget(settings.nonameRoot, pack);
+		mkdirSync(target, { recursive: true });
+		const steps = [];
+		for (const name of PACK_FILES) {
+			const source = join(record.__dir, name);
+			if (!isFile(source)) continue;
+			cpSync(source, join(target, name));
+			steps.push(`已写入 character/${pack}/${name}`);
+		}
+		const characterId = String(record.ids?.character ?? record.form?.characterId ?? '');
+		const jpeg = typeof options.portraitJpeg === 'string' && options.portraitJpeg !== '' ? options.portraitJpeg : null;
+		const portrait = join(record.__dir, 'portrait.png');
+		if (characterId !== '') {
+			const imageDir = join(settings.nonameRoot, 'apps', 'core', 'image', 'character');
+			mkdirSync(imageDir, { recursive: true });
+			if (jpeg !== null) {
+				// The panel converted the crop to JPEG, which is what the engine expects.
+				writeFileSync(join(imageDir, `${characterId}.jpg`), parseDataUrl(jpeg).buffer);
+				steps.push(`已写入 image/character/${characterId}.jpg（面板转换的 JPEG）`);
+			} else if (isFile(portrait)) {
+				cpSync(portrait, join(imageDir, `${characterId}.jpg`));
+				steps.push(`已写入 image/character/${characterId}.jpg`);
+			}
+		}
+		const registered = registerPackage(settings.nonameRoot, pack, `${record.name}包`);
+		steps.push(registered.reason);
+		return { packDir: target, charId: characterId, packageRegistered: registered.registered, steps };
+	};
+
+	/**
+	 * Iterate one finished record: the model fixes the existing files, and the
+	 * result becomes a new record that remembers its parent, so an older version
+	 * is always one click away.
+	 * @param source - a record returned by `findRecord`.
+	 * @param options - `{ hint?: string, autoInstall?: boolean }`.
+	 * @returns the same payload shape as a generation, plus `version`/`parentId`.
+	 */
+	const optimizeRecord = async (source, options = {}, signal, report) => {
+		if (workspace === null) throw new ForgeError('请先选择工作区文件夹');
+		if (effectiveRoute() === null) throw new ForgeError('优化需要可用的模型，请先在面板顶部选择模型');
+		const normalized = normalizeForm(source.form ?? {});
+		if (!normalized.ok) throw new ForgeError(`这条记录的表单不完整：${normalized.error}`);
+		const form = normalized.form;
+		const files = {};
+		for (const name of PACK_FILES) {
+			const file = join(source.__dir, name);
+			if (isFile(file)) files[name] = readFileSync(file, 'utf8');
+		}
+		if (files['skill.js'] === undefined) throw new ForgeError('这条记录缺少 skill.js，无法优化');
+		if (report !== undefined) report('matching');
+		const lib = library();
+		const found = [];
+		for (const skill of form.skills) found.push(...matchSkills(lib, skill.description, skill.categories, settings.nonameRoot, 3));
+		const unique = [];
+		const seen = new Set();
+		for (const item of found) {
+			if (seen.has(item.name)) continue;
+			seen.add(item.name);
+			unique.push(item);
+		}
+		if (report !== undefined) report('optimizing');
+		const nextVersion = bumpVersion(source.version);
+		const override = {
+			system: OPTIMIZE_SYSTEM,
+			user: buildOptimizePrompt(form, source, files, unique.slice(0, 3), options.hint ?? ''),
+		};
+		const generated = await generateFiles(ctx, form, unique.slice(0, 4), lib?.snippets?.core ?? [], signal, effectiveRoute(), override);
+		if (signal?.aborted) throw new ForgeError('优化已取消，没有写入任何文件');
+		const merged = {};
+		const warnings = [...generated.warnings];
+		for (const name of PACK_FILES) {
+			if (generated.files[name] !== undefined) merged[name] = generated.files[name];
+			else {
+				merged[name] = files[name] ?? '';
+				warnings.push(`${name} 这一轮没有改动，沿用上一版`);
+			}
+		}
+		const reason = inspectFile('skill.js', merged['skill.js'], form);
+		if (reason !== null) throw new ForgeError(`优化结果没通过校验：${reason}`);
+		const id = newRecordId();
+		const status = source.status === 'favorite' ? 'favorite' : 'history';
+		const dir = recordDir(workspace, status, id);
+		if (report !== undefined) report('writing');
+		mkdirSync(dir, { recursive: true });
+		for (const name of PACK_FILES) writeFileSync(join(dir, name), merged[name] ?? '', 'utf8');
+		const portrait = join(source.__dir, 'portrait.png');
+		if (isFile(portrait)) cpSync(portrait, join(dir, 'portrait.png'));
+		const now = new Date().toISOString();
+		const record = {
+			version: 1,
+			id,
+			name: form.name,
+			title: String(source.title ?? '无名杀·自制'),
+			sex: form.sex,
+			sexCustom: form.sexCustom,
+			group: form.group,
+			hp: form.hp,
+			maxHp: form.maxHp,
+			hujia: form.hujia,
+			isZhugong: form.isZhugong,
+			status,
+			generator: generated.generator,
+			createdAt: now,
+			updatedAt: now,
+			// Plugin-only bookkeeping: the version never reaches the pack files.
+			version: nextVersion,
+			iteration: (Number(source.iteration) || 0) + 1,
+			parentId: source.id,
+			rootId: String(source.rootId ?? source.id),
+			form,
+			ids: { pack: form.packName, character: form.characterId, skills: form.skills.map((skill) => skill.id) },
+			files: PACK_FILES.slice(),
+			analysis: {
+				categories: [...new Set(form.skills.flatMap((skill) => skill.categories))],
+				matches: unique.slice(0, 8).map((item) => ({ id: item.id, name: item.name, pack: item.pack, score: item.score })),
+				notes: generated.notes,
+				generator: generated.generator,
+			},
+			warnings,
+			optimizeHint: String(options.hint ?? ''),
+			basedOn: source.id,
+			basedOnVersion: displayVersion(source),
+		};
+		writeJson(join(dir, 'record.json'), record);
+		const pruned = pruneHistory(workspace, ctx.logger);
+		const usageTotal = addUsage(ctx.logger, generated.usage);
+		let installed = null;
+		if (options.autoInstall === true) {
+			try {
+				installed = installRecord({ ...record, __dir: dir }, {});
+			} catch (error) {
+				warnings.push(`自动安装失败：${error?.message ?? error}`);
+				record.warnings = warnings;
+				writeJson(join(dir, 'record.json'), record);
+			}
+		}
+		return {
+			ok: true,
+			id,
+			pruned,
+			record: recordMeta({ ...record, __dir: dir }),
+			analysis: record.analysis,
+			files: merged,
+			warnings,
+			usage: generated.usage ?? null,
+			usageTotal,
+			installed,
+			version: nextVersion,
+			parentId: source.id,
+		};
+	};
+
+	const handler = async (req, res) => {		if (rejected(ctx, req, res)) return;
+		const url = new URL(String(req.url ?? '/'), 'http://localhost');
+		const action = url.pathname.slice(ROUTE.length).replace(/^\/+/, '');
+		const method = String(req.method ?? 'GET').toUpperCase();
+		try {
+			if (action === 'state') {
+				if (method !== 'GET') return sendText(res, 405, 'method not allowed');
+				return sendJson(res, 200, statePayload());
+			}
+
+			if (action === 'workspace') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				const body = await readJsonBody(req);
+				workspace = ensureWorkspace(String(body.path ?? ''));
+				settings.workspace = workspace;
+				// A fresh workspace is the best hint we get for the Noname checkout.
+				if (settings.nonameRoot === '' || !existsSync(join(settings.nonameRoot, 'apps', 'core'))) {
+					const found = detectNoname(workspace);
+					if (found.path !== '') settings.nonameRoot = found.path;
+				}
+				saveSettings(settings);
+				return sendJson(res, 200, {
+					ok: true,
+					workspace: { path: workspace, ready: true, counts: recordCounts(workspace, ctx.logger) },
+					nonameRoot: settings.nonameRoot,
+					nonameFound: settings.nonameRoot !== '' && existsSync(join(settings.nonameRoot, 'apps', 'core')),
+					records: listRecords(workspace, ctx.logger).map(recordMeta),
+				});
+			}
+
+			if (action === 'detect') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				const body = await readJsonBody(req);
+				const base = typeof body.path === 'string' && body.path !== '' ? body.path : workspace ?? process.cwd();
+				const found = detectNoname(base);
+				if (found.path !== '') {
+					settings.nonameRoot = found.path;
+					saveSettings(settings);
+				}
+				return sendJson(res, 200, {
+					ok: true,
+					found: found.path,
+					candidates: found.candidates,
+					nonameRoot: settings.nonameRoot,
+					nonameFound: settings.nonameRoot !== '' && existsSync(join(settings.nonameRoot, 'apps', 'core')),
+				});
+			}
+
+			if (action === 'models') {
+				if (method !== 'GET') return sendText(res, 405, 'method not allowed');
+				const llm = ctx.get('llm');
+				const groups = [];
+				let providers = [];
+				try {
+					providers = typeof llm?.listProviders === 'function' ? await llm.listProviders() : [];
+				} catch {
+					providers = [];
+				}
+				for (const provider of providers.slice(0, 12)) {
+					let models = [];
+					try {
+						models = await llm.listModels(provider.id);
+					} catch {
+						models = [];
+					}
+					groups.push({
+						id: String(provider.id),
+						name: String(provider.name ?? provider.id),
+						models: models.slice(0, 60).map((model) => ({ id: String(model.id), name: String(model.name ?? model.id) })),
+					});
+				}
+				const selected = settings.model ?? resolveModel(ctx);
+				return sendJson(res, 200, {
+					ok: true,
+					providers: groups,
+					selected: selected ?? null,
+					effective: effectiveRoute() ?? null,
+					defaultModel: resolveModel(ctx),
+				});
+			}
+
+			if (action === 'settings') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				const body = await readJsonBody(req);
+				if (typeof body.nonameRoot === 'string' && body.nonameRoot.trim() !== '') settings.nonameRoot = resolve(body.nonameRoot.trim());
+				if (body.model === null) settings.model = null;
+				else if (isRoute(body.model)) settings.model = { provider: body.model.provider, model: body.model.model };
+				saveSettings(settings);
+				return sendJson(res, 200, { ok: true, nonameRoot: settings.nonameRoot, model: settings.model });
+			}
+
+			if (action === 'library') {
+				if (method !== 'GET') return sendText(res, 405, 'method not allowed');
+				const lib = library();
+				if (lib === null) return sendJson(res, 200, { ok: false, error: '参考库缺失，请先重建' });
+				const skillId = url.searchParams.get('skill');
+				if (skillId !== null) {
+					const entry = (lib.index ?? []).find((candidate) => candidate?.id === skillId);
+					const code = entry === undefined ? null : codeFromSource(settings.nonameRoot, entry.pack, entry.id);
+					return sendJson(res, 200, { ok: entry !== undefined, skill: entry === undefined ? null : { ...entry, code } });
+				}
+				const category = url.searchParams.get('category');
+				const limit = clampInt(url.searchParams.get('limit'), 1, 20, 6);
+				const categories = categoryDirectory(lib);
+				const subcategoryDirectory = (lib.subcategories ?? [])
+					.filter((entry) => entry !== null && typeof entry === 'object')
+					.map((entry) => ({
+						id: String(entry.id ?? ''),
+						name: String(entry.name ?? entry.id ?? ''),
+						kind: String(entry.kind ?? 'effect'),
+						count: Number(entry.count) || 0,
+					}));
+				const matrixDirectory = (lib.matrix ?? [])
+					.filter((row) => row !== null && typeof row === 'object')
+					.map((row) => ({ event: String(row.event ?? ''), name: String(row.name ?? row.event ?? ''), count: Number(row.count) || 0 }));
+				if (category === null) {
+					const tag = url.searchParams.get('tag');
+					if (tag !== null) {
+						const found = (lib.subcategories ?? []).find((candidate) => candidate?.id === tag);
+						if (found === undefined) return sendJson(res, 200, { ok: true, categories, subcategories: subcategoryDirectory, examples: [] });
+						return sendJson(res, 200, {
+							ok: true,
+							categories,
+							subcategories: subcategoryDirectory,
+							subcategory: { id: found.id, name: found.name, kind: found.kind, summary: found.summary, count: found.count },
+							examples: (found.examples ?? []).slice(0, limit),
+						});
+					}
+					const event = url.searchParams.get('event');
+					if (event !== null) {
+						const row = (lib.matrix ?? []).find((candidate) => candidate?.event === event);
+						if (row === undefined) return sendJson(res, 200, { ok: true, categories, matrix: matrixDirectory, examples: [] });
+						return sendJson(res, 200, {
+							ok: true,
+							categories,
+							matrix: matrixDirectory,
+							row: { event: row.event, name: row.name, count: row.count, tags: row.tags ?? {} },
+							examples: (row.examples ?? []).slice(0, limit),
+						});
+					}
+					return sendJson(res, 200, { ok: true, categories, subcategories: subcategoryDirectory, matrix: matrixDirectory });
+				}
+				const found = (lib.categories ?? []).find((candidate) => candidate?.id === category);
+				if (found === undefined) return sendJson(res, 200, { ok: true, categories, examples: [] });
+				return sendJson(res, 200, {
+					ok: true,
+					categories,
+					category: { id: found.id, name: found.name, summary: found.summary, design: found.design, api: found.api, count: found.count },
+					examples: (found.examples ?? []).slice(0, limit),
+				});
+			}
+
+			if (action === 'library/rebuild') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				const script = join(BUNDLE_DIR, 'scripts', 'build-library.mjs');
+				if (!isFile(script)) return sendJson(res, 500, { ok: false, error: '缺少 scripts/build-library.mjs' });
+				const result = await new Promise((done) => {
+					const invocation = nodeCommand(script, ['--root', settings.nonameRoot, '--out', join(BUNDLE_DIR, 'library', 'reference.json')]);
+					const child = spawn(invocation.command, invocation.args, {
+						cwd: BUNDLE_DIR,
+						env: invocation.env,
+						stdio: ['ignore', 'pipe', 'pipe'],
+					});
+					let stdout = '';
+					let stderr = '';
+					child.stdout?.on('data', (chunk) => {
+						stdout += String(chunk);
+					});
+					child.stderr?.on('data', (chunk) => {
+						stderr += String(chunk);
+					});
+					child.on('error', (error) => done({ code: -1, stdout, stderr: String(error?.message ?? error) }));
+					child.on('close', (code) => done({ code, stdout, stderr }));
+				});
+				libraryCache = null;
+				const lib = library();
+				return sendJson(res, result.code === 0 ? 200 : 500, {
+					ok: result.code === 0,
+					code: result.code,
+					tail: result.stdout.split('\n').filter((line) => line.trim() !== '').slice(-12),
+					error: result.code === 0 ? undefined : result.stderr.split('\n').slice(-8).join('\n') || '脚本失败',
+					library: lib === null ? null : { skillsTotal: Number(lib.source?.skillsTotal ?? 0) },
+				});
+			}
+
+			if (action === 'match') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				const body = await readJsonBody(req);
+				const matches = matchSkills(
+					library(),
+					String(body.description ?? ''),
+					Array.isArray(body.categories) ? body.categories : [],
+					settings.nonameRoot,
+					clampInt(body.limit, 1, 12, 5),
+				);
+				return sendJson(res, 200, { ok: true, matches });
+			}
+
+			if (action === 'generate') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				const body = await readJsonBody(req);
+				// The panel may carry the portrait beside the form instead of inside it.
+				const rawForm = body.form !== null && typeof body.form === 'object' ? { ...body.form } : { ...body };
+				if (typeof body.portraitDataUrl === 'string' && body.portraitDataUrl !== '') rawForm.portraitDataUrl = body.portraitDataUrl;
+				// Generation runs as a job: leaving the panel must not kill it.
+				const job = startJob(rawForm);
+				return sendJson(res, 200, { ok: true, job: jobBrief(job) });
+			}
+
+			if (action === 'jobs') {
+				if (method !== 'GET') return sendText(res, 405, 'method not allowed');
+				return sendJson(res, 200, { ok: true, jobs: [...jobs.values()].map(jobBrief) });
+			}
+
+			if (action === 'job') {
+				if (method !== 'GET') return sendText(res, 405, 'method not allowed');
+				const job = jobs.get(String(url.searchParams.get('id') ?? ''));
+				if (job === undefined) return sendJson(res, 404, { ok: false, error: '任务不存在（可能已过期）' });
+				return sendJson(res, 200, { ok: true, job: jobView(job) });
+			}
+
+			if (action === 'cancel') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				const body = await readJsonBody(req);
+				const job = jobs.get(String(body.id ?? ''));
+				if (job === undefined) return sendJson(res, 404, { ok: false, error: '任务不存在' });
+				job.abort.abort();
+				return sendJson(res, 200, { ok: true, job: jobBrief(job) });
+			}
+
+			if (action === 'draft') {
+				if (method === 'GET') return sendJson(res, 200, { ok: true, draft: loadDraft(), portrait: isFile(draftPortraitPath()) });
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				const body = await readJsonBody(req);
+				const form = body.form !== null && typeof body.form === 'object' ? body.form : null;
+				saveDraft(form);
+				return sendJson(res, 200, { ok: true, saved: form !== null, savedAt: new Date().toISOString() });
+			}
+
+			if (action === 'draft/clear') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				saveDraft(null);
+				rmSync(draftPortraitPath(), { force: true });
+				return sendJson(res, 200, { ok: true });
+			}
+
+			if (action === 'draft/portrait') {
+				if (method === 'GET') {
+					const file = draftPortraitPath();
+					if (!isFile(file)) return sendJson(res, 404, { ok: false, error: '没有草稿立绘' });
+					const bytes = readFileSync(file);
+					res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'content-length': bytes.length });
+					return res.end(bytes);
+				}
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				const body = await readJsonBody(req, PORTRAIT_LIMIT + 4096);
+				const payload = parseDataUrl(body.dataUrl);
+				writeFileSync(draftPortraitPath(), payload.buffer);
+				const size = pngSize(payload.buffer);
+				return sendJson(res, 200, { ok: true, bytes: payload.buffer.length, width: size?.width ?? 0, height: size?.height ?? 0 });
+			}
+
+			if (action === 'record') {
+				if (method !== 'GET') return sendText(res, 405, 'method not allowed');
+				if (workspace === null) return sendJson(res, 400, { ok: false, error: '请先选择工作区文件夹' });
+				const record = findRecord(workspace, url.searchParams.get('id'), ctx.logger);
+				if (record === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
+				const files = {};
+				for (const name of PACK_FILES) {
+					const file = join(record.__dir, name);
+					if (isFile(file)) files[name] = readFileSync(file, 'utf8');
+				}
+				return sendJson(res, 200, {
+					ok: true,
+					record: recordMeta(record),
+					files,
+					analysis: record.analysis ?? null,
+					warnings: record.warnings ?? [],
+					form: record.form ?? null,
+				});
+			}
+
+			if (action === 'record/file') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				if (workspace === null) return sendJson(res, 400, { ok: false, error: '请先选择工作区文件夹' });
+				const body = await readJsonBody(req);
+				const record = findRecord(workspace, body.id, ctx.logger);
+				if (record === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
+				const name = String(body.name ?? '');
+				if (!PACK_FILES.includes(name)) return sendJson(res, 400, { ok: false, error: `不允许写 ${name}` });
+				if (typeof body.content !== 'string') return sendJson(res, 400, { ok: false, error: '内容为空' });
+				writeFileSync(join(record.__dir, name), body.content, 'utf8');
+				const updatedAt = new Date().toISOString();
+				writeJson(join(record.__dir, 'record.json'), stripRuntime({ ...record, updatedAt }));
+				return sendJson(res, 200, { ok: true, updatedAt });
+			}
+
+			if (action === 'record/portrait') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				if (workspace === null) return sendJson(res, 400, { ok: false, error: '请先选择工作区文件夹' });
+				const body = await readJsonBody(req, PORTRAIT_LIMIT + 4096);
+				const record = findRecord(workspace, body.id, ctx.logger);
+				if (record === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
+				const payload = parseDataUrl(body.dataUrl);
+				writeFileSync(join(record.__dir, 'portrait.png'), payload.buffer);
+				const size = pngSize(payload.buffer);
+				return sendJson(res, 200, { ok: true, bytes: payload.buffer.length, width: size?.width ?? 0, height: size?.height ?? 0 });
+			}
+
+			if (action === 'portrait') {
+				if (method !== 'GET') return sendText(res, 405, 'method not allowed');
+				if (workspace === null) return sendJson(res, 404, { ok: false, error: '请先选择工作区文件夹' });
+				const record = findRecord(workspace, url.searchParams.get('id'), ctx.logger);
+				if (record === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
+				const file = join(record.__dir, 'portrait.png');
+				if (!isFile(file)) return sendJson(res, 404, { ok: false, error: '没有立绘' });
+				const bytes = readFileSync(file);
+				res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'content-length': bytes.length });
+				return res.end(bytes);
+			}
+
+			if (action === 'record/status') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				if (workspace === null) return sendJson(res, 400, { ok: false, error: '请先选择工作区文件夹' });
+				const body = await readJsonBody(req);
+				const requested = String(body.status ?? '');
+				const status = requested === 'favorites' ? 'favorite' : requested;
+				if (FOLDERS[status] === undefined && status !== 'restore') return sendJson(res, 400, { ok: false, error: '状态不合法' });
+				const record = findRecord(workspace, body.id, ctx.logger);
+				if (record === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
+				const moved = moveRecord(workspace, record, status, ctx.logger);
+				const pruned = pruneHistory(workspace, ctx.logger);
+				return sendJson(res, 200, { ok: true, record: recordMeta(moved), counts: recordCounts(workspace, ctx.logger), pruned });
+			}
+
+			if (action === 'record/delete') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				if (workspace === null) return sendJson(res, 400, { ok: false, error: '请先选择工作区文件夹' });
+				const body = await readJsonBody(req);
+				const record = findRecord(workspace, body.id, ctx.logger);
+				if (record === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
+				rmSync(record.__dir, { recursive: true, force: true });
+				return sendJson(res, 200, { ok: true, counts: recordCounts(workspace, ctx.logger) });
+			}
+
+			if (action === 'optimize') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				if (workspace === null) return sendJson(res, 400, { ok: false, error: '请先选择工作区文件夹' });
+				const body = await readJsonBody(req);
+				const source = findRecord(workspace, body.id, ctx.logger);
+				if (source === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
+				if (source.status === 'working') return sendJson(res, 400, { ok: false, error: '先把它「完成」存进历史记录或收藏，再优化' });
+				if (effectiveRoute() === null) return sendJson(res, 400, { ok: false, error: '优化需要可用的模型，请先在顶部选择模型' });
+				const job = startOptimizeJob(source, { hint: body.hint, autoInstall: body.autoInstall === true });
+				return sendJson(res, 200, { ok: true, job: jobBrief(job) });
+			}
+
+			if (action === 'install') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				if (workspace === null) return sendJson(res, 400, { ok: false, error: '请先选择工作区文件夹' });
+				const body = await readJsonBody(req);
+				const record = findRecord(workspace, body.id, ctx.logger);
+				if (record === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
+				const result = installRecord(record, { packName: body.packName, portraitJpeg: body.portraitJpeg });
+				return sendJson(res, 200, { ok: true, ...result });
+			}
+
+			if (action === 'open-folder') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				if (workspace === null) return sendJson(res, 400, { ok: false, error: '请先选择工作区文件夹' });
+				const body = await readJsonBody(req);
+				const record = findRecord(workspace, body.id, ctx.logger);
+				const folder = record === null ? workspace : record.__dir;
+				try {
+					const child = spawn('explorer', [folder], { detached: true, stdio: 'ignore' });
+					child.unref();
+				} catch (error) {
+					return sendJson(res, 500, { ok: false, error: `打不开文件夹：${error?.message ?? error}` });
+				}
+				return sendJson(res, 200, { ok: true, folder });
+			}
+
+			return sendJson(res, 404, { ok: false, error: `未知接口 ${action}` });
+		} catch (error) {
+			ctx.logger?.warn('dsh-noname: %s failed (%s)', action, error?.message ?? error);
+			if (!res.headersSent) sendJson(res, 500, { ok: false, error: String(error?.message ?? error) });
+		}
+	};
+
+	ctx.effect(
+		() =>
+			ctx.webServer.register({
+				kind: 'prefix',
+				path: ROUTE,
+				handler,
+			}),
+		'dsh-noname: route',
+	);
+
+	registerTools(ctx, {
+		state: () => statePayload(),
+		match: (description, categories, limit) => matchSkills(library(), description, categories, settings.nonameRoot, limit),
+		library: () => library(),
+		generate: runGenerate,
+		optimize: optimizeRecord,
+		setWorkspace: (path) => {
+			workspace = ensureWorkspace(path);
+			settings.workspace = workspace;
+			saveSettings(settings);
+			return workspace;
+		},
+		workspace: () => workspace,
+		settings,
+		recordMeta,
+		findRecord: (id) => (workspace === null ? null : findRecord(workspace, id, ctx.logger)),
+		moveRecord: (record, status) => (workspace === null ? null : moveRecord(workspace, record, status, ctx.logger)),
+		deleteRecord: (record) => {
+			if (workspace === null) return false;
+			rmSync(record.__dir, { recursive: true, force: true });
+			return true;
+		},
+		counts: () => (workspace === null ? { working: 0, history: 0, favorites: 0 } : recordCounts(workspace, ctx.logger)),
+	});
+}
+
+/* -------------------------------------------------------------------------- */
+/* Agent tools                                                                */
+/* -------------------------------------------------------------------------- */
+
+/** @returns one text tool output definition. */
+function textOutput() {
+	return {
+		schema: { type: 'string' },
+		render(_args, value) {
+			return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }];
+		},
+	};
+}
+
+/**
+ * Expose the same operations to the agent, so a conversation can drive the
+ * forge without clicking through the panel.
+ * @param handle - closures over the route's live state.
+ */
+function registerTools(ctx, handle) {
+	const tools = ctx.get('tools');
+	if (tools === undefined || typeof tools.register !== 'function') return;
+	const disposers = [];
+	const register = (definition) => {
+		try {
+			disposers.push(tools.register(definition));
+		} catch (error) {
+			ctx.logger?.warn('dsh-noname: cannot register %s (%s)', definition.name, error?.message ?? error);
+		}
+	};
+
+	register({
+		name: 'noname_forge_state',
+		description: '无名杀武将工坊的状态：工作区路径与三个文件夹的记录数、参考库规模、当前模型、以及全部记录（草稿/历史/收藏）。',
+		parameters: { type: 'object', properties: {}, additionalProperties: false },
+		output: textOutput(),
+		async execute() {
+			const state = handle.state();
+			const lines = [
+				`工作区：${state.workspace.ready ? state.workspace.path : '未选择（面板里先选工作区）'}`,
+				`记录：制作中 ${state.workspace.counts.working} / 历史 ${state.workspace.counts.history} / 收藏 ${state.workspace.counts.favorites}`,
+				`无名杀源码：${state.nonameRoot}（${state.nonameFound ? '可用' : '未找到'}）`,
+				`参考库：${state.library.skillsTotal} 个技能，${state.library.categories.length} 类`,
+				`模型：${state.model === null ? '无（生成会走内置模板）' : `${state.model.provider}/${state.model.model}`}`,
+				'',
+				'记录列表：',
+				...state.records.slice(0, 40).map(
+					(record) =>
+						`- ${record.id}｜${record.name} V${record.version}（${record.status}）${record.skillCount} 技 ${record.generator} ${record.updatedAt}`,				),
+			];
+			return lines.join('\n');
+		},
+	});
+
+	register({
+		name: 'noname_forge_library',
+		description: '查询无名杀技能参考库：列分类目录、看某分类的范例代码、看某个效果/时机标签的范例、按时机矩阵看常见写法、按技能 id 取全文，或按一段技能描述检索相似的真实技能。',
+		parameters: {
+			type: 'object',
+			properties: {
+				category: { type: 'string', description: '类别 id，如 normal/lock/awake/limited/zhu/trigger/active' },
+				tag: { type: 'string', description: '细分标签 id，如 draw/discard/damageEnd/useCardAfter/subSkill' },
+				event: { type: 'string', description: '触发时机矩阵行，如 damageEnd / useCardAfter / phaseZhunbeiBegin' },
+				skill: { type: 'string', description: '技能 id，取该技能的完整源码' },
+				description: { type: 'string', description: '一段技能描述，检索相似技能' },
+				categories: { type: 'array', items: { type: 'string' }, description: '检索时限定类别' },
+				limit: { type: 'number', description: '条数，默认 5' },
+			},
+			additionalProperties: false,
+		},
+		output: textOutput(),
+		async execute(args) {
+			const input = args !== null && typeof args === 'object' ? args : {};
+			const lib = handle.library();
+			if (lib === null) return '参考库缺失，请在面板里点「重建参考库」。';
+			if (typeof input.skill === 'string' && input.skill !== '') {
+				const entry = (lib.index ?? []).find((candidate) => candidate?.id === input.skill);
+				if (entry === undefined) return `没有技能 ${input.skill}`;
+				const code = codeFromSource(handle.settings.nonameRoot, entry.pack, entry.id) ?? lib.codes?.[entry.id] ?? null;
+				return [
+					`技能 ${entry.name}（${entry.id} · ${entry.pack}）`,
+					`类别：${(entry.cats ?? []).join('/') || '无'}`,
+					(entry.tags ?? []).length > 0 ? `标签：${entry.tags.join('/')}` : '',
+					entry.event ? `时机：${entry.event}` : '',
+					`描述：${entry.desc}`,
+					'',
+					code ?? '（源码目录不可用，无法取全文）',
+				]
+					.filter((line, at, all) => line !== '' || all[at - 1] !== '')
+					.join('\n');
+			}
+			if (typeof input.tag === 'string' && input.tag !== '') {
+				const found = (lib.subcategories ?? []).find((candidate) => candidate?.id === input.tag);
+				if (found === undefined) {
+					return [
+						`没有标签 ${input.tag}。可用标签：`,
+						...(lib.subcategories ?? []).map((entry) => `- ${entry.id}（${entry.name}）：${entry.count}`),
+					].join('\n');
+				}
+				return [
+					`# ${found.name}（${found.id} · ${found.kind ?? 'effect'}）共 ${found.count} 个技能`,
+					`概述：${found.summary}`,
+					'',
+					...(found.examples ?? [])
+						.slice(0, Number(input.limit) || 4)
+						.map((example) => `## ${example.name}（${example.skill} · ${example.pack}）\n${example.description}\n\`\`\`js\n${example.code}\n\`\`\``),
+				].join('\n');
+			}
+			if (typeof input.event === 'string' && input.event !== '') {
+				const row = (lib.matrix ?? []).find((candidate) => candidate?.event === input.event);
+				if (row === undefined) {
+					return [
+						`没有时机 ${input.event}。可用时机：`,
+						...(lib.matrix ?? []).map((entry) => `- ${entry.event}（${entry.name}）：${entry.count}`),
+					].join('\n');
+				}
+				const tags = Object.entries(row.tags ?? {})
+					.sort((left, right) => Number(right[1]) - Number(left[1]))
+					.map(([id, count]) => `${id}×${count}`)
+					.join('、');
+				return [
+					`# 时机 ${row.name}（${row.event}）共 ${row.count} 个技能`,
+					`常见效果：${tags || '（无统计）'}`,
+					'',
+					...(row.examples ?? [])
+						.slice(0, Number(input.limit) || 3)
+						.map((example) => `## ${example.name}（${example.skill} · ${example.pack}）\n${example.description}\n\`\`\`js\n${example.code}\n\`\`\``),
+				].join('\n');
+			}
+			if (typeof input.description === 'string' && input.description !== '') {
+				const matches = handle.match(input.description, Array.isArray(input.categories) ? input.categories : [], Number(input.limit) || 5);
+				if (matches.length === 0) return '没有找到相似技能。';
+				return matches
+					.map(
+						(item) =>
+							`## ${item.name}（${item.id} · ${item.pack} · ${item.score}）\n类别：${item.cats.join('/') || '无'}${
+								(item.tags ?? []).length > 0 ? `\n标签：${item.tags.join('/')}` : ''
+							}${item.event ? `\n时机：${item.event}` : ''}\n描述：${item.description}\n\`\`\`js\n${item.code}\n\`\`\``,
+					)
+					.join('\n\n');
+			}
+			if (typeof input.category === 'string' && input.category !== '') {
+				const found = (lib.categories ?? []).find((candidate) => candidate?.id === input.category);
+				if (found === undefined) return `没有类别 ${input.category}`;
+				return [
+					`# ${found.name}（${found.id}）共 ${found.count} 个技能`,
+					`概述：${found.summary}`,
+					'',
+					'制作想法：',
+					...(found.design ?? []).map((line) => `- ${line}`),
+					'',
+					'关键字段：',
+					...(found.api ?? []).map((line) => `- ${line}`),
+					'',
+					...(found.examples ?? [])
+						.slice(0, Number(input.limit) || 3)
+						.map((example) => `## ${example.name}（${example.skill} · ${example.pack}）\n${example.description}\n\`\`\`js\n${example.code}\n\`\`\``),
+				].join('\n');
+			}
+			return [
+				`参考库 v${lib.version ?? 1}：${lib.source?.skillsTotal ?? 0} 个技能，扫描 ${lib.source?.filesScanned ?? 0} 个文件；${(lib.categories ?? []).length} 个类别、${(lib.subcategories ?? []).length} 个细分标签、${(lib.matrix ?? []).length} 个时机、${Object.keys(lib.codes ?? {}).length} 段缓存源码。`,
+				...categoryDirectory(lib).map((entry) => `- ${entry.id}（${entry.name}）：${entry.count} 个 — ${entry.summary}`),
+				'',
+				'细分标签：',
+				...(lib.subcategories ?? []).map((entry) => `- ${entry.id}（${entry.name}）：${entry.count}`),
+				'',
+				'时机矩阵：',
+				...(lib.matrix ?? []).map((row) => `- ${row.event}（${row.name}）：${row.count}`),
+			].join('\n');
+		},
+	});
+
+	register({
+		name: 'noname_forge_generate',
+		description: '按填好的武将表单生成一套无名杀武将包（character.js/skill.js/translate.js/index.js/pinyin.js），先检索参考库范例再模仿生成，结果存进工作区「制作中」。',
+		parameters: {
+			type: 'object',
+			properties: {
+				name: { type: 'string', description: '武将名称' },
+				sex: { type: 'string', enum: ['male', 'female', 'double', 'none'], description: '性别' },
+				group: { type: 'string', description: '势力：wei/shu/wu/qun/jin/shen/key 或自定义' },
+				hp: { type: 'number', description: '体力值' },
+				maxHp: { type: 'number', description: '体力上限，省略等于体力值' },
+				hujia: { type: 'number', description: '护甲数' },
+				packName: { type: 'string', description: '包名（小写字母），可省略' },
+				workspace: { type: 'string', description: '工作区文件夹路径。还没有选过工作区时必须提供，插件会在里面建「制作中 / 历史记录 / 收藏」' },
+				skills: {
+					type: 'array',
+					description: '技能数组',
+					items: {
+						type: 'object',
+						properties: {
+							name: { type: 'string' },
+							description: { type: 'string', description: '技能描述原文' },
+							categories: { type: 'array', items: { type: 'string' }, description: '类别 id：lock/zhu/awake/limited/convert/mission/hidden/formation/persist/derivation/trigger/active/phase/global/equip' },
+						},
+						required: ['description'],
+						additionalProperties: false,
+					},
+				},
+			},
+			required: ['name', 'skills'],
+			additionalProperties: false,
+		},
+		output: textOutput(),
+		async execute(args) {
+			const input = args !== null && typeof args === 'object' ? args : {};
+			if (typeof input.workspace === 'string' && input.workspace.trim() !== '') handle.setWorkspace(input.workspace.trim());
+			const out = await handle.generate(input, new AbortController().signal);
+			return [
+				`已生成：${out.record.name}（id ${out.id}，${out.analysis.generator}）`,
+				`命中范例：${out.analysis.matches.map((item) => `${item.name}(${item.pack})`).join('、') || '无'}`,
+				...(out.analysis.notes ?? []).map((note) => `- ${note}`),
+				...(out.warnings ?? []).map((note) => `! ${note}`),
+				'',
+				...Object.entries(out.files).map(([file, text]) => `## ${file}\n\`\`\`js\n${text}\n\`\`\``),
+			].join('\n');
+		},
+	});
+
+	register({
+		name: 'noname_forge_records',
+		description: '管理无名杀武将记录：列出、读取、改状态（working/history/favorite）、删除，或优化一条已完成的记录（生成新版本，旧版本保留）。',
+		parameters: {
+			type: 'object',
+			properties: {
+				action: { type: 'string', enum: ['list', 'get', 'status', 'delete', 'optimize'], description: '操作' },
+				id: { type: 'string', description: '记录 id' },
+				status: { type: 'string', enum: ['working', 'history', 'favorite'], description: '目标状态' },
+				hint: { type: 'string', description: 'optimize 时这一轮要修的点，留空则让模型自查' },
+			},
+			required: ['action'],
+			additionalProperties: false,
+		},
+		output: textOutput(),
+		async execute(args) {
+			const input = args !== null && typeof args === 'object' ? args : {};
+			if (input.action === 'list') {
+				const state = handle.state();
+				if (!state.workspace.ready) return '还没有选择工作区。';
+				if (state.records.length === 0) return '工作区里还没有记录。';
+				return state.records
+					.map(
+						(record) =>
+							`- ${record.id}｜${record.name} V${displayVersion(record)}（${record.status}）${record.skillCount} 技｜${record.updatedAt}`,
+					)
+					.join('\n');
+			}
+			const record = handle.findRecord(String(input.id ?? ''));
+			if (record === null) return `没有记录 ${input.id}`;
+			if (input.action === 'get') {
+				return [
+					`${record.name} V${displayVersion(record)}（${record.id}）${record.status}`,
+					`性别 ${record.sex} 势力 ${record.group} 体力 ${record.hp}/${record.maxHp} 护甲 ${record.hujia}`,
+					`包名 ${record.ids?.pack} 角色 ${record.ids?.character}`,
+					record.parentId === null || record.parentId === undefined ? '首个版本' : `基于 ${String(record.parentId)} V${String(record.basedOnVersion ?? '1.0')}`,
+					'',
+					...(record.form?.skills ?? []).map((skill) => `- ${skill.name}（${skill.id}）${skill.description}`),
+				].join('\n');
+			}
+			if (input.action === 'status') {
+				if (!['working', 'history', 'favorite'].includes(String(input.status))) return '状态不合法。';
+				const moved = handle.moveRecord(record, String(input.status));
+				return moved === null ? '移动失败。' : `${record.name} 已移到 ${input.status}（${FOLDERS[input.status]}）。`;
+			}
+			if (input.action === 'optimize') {
+				if (record.status === 'working') return '先把它「完成」存进历史记录或收藏，再优化。';
+				const out = await handle.optimize(record, { hint: String(input.hint ?? '') }, new AbortController().signal);
+				return [
+					`已生成 ${out.record.name} V${out.version}（id ${out.id}，基于 V${displayVersion(record)}）`,
+					...(out.analysis.notes ?? []).map((note) => `- ${note}`),
+					...(out.warnings ?? []).map((note) => `! ${note}`),
+					'',
+					...Object.entries(out.files).map(([file, text]) => `## ${file}\n\`\`\`js\n${text}\n\`\`\``),
+				].join('\n');
+			}
+			if (input.action === 'delete') {
+				handle.deleteRecord(record);
+				return `已删除 ${record.name}（${record.id}）。`;
+			}
+			return '未知操作。';
+		},
+	});
+
+	ctx.effect(() => () => {
+		for (const dispose of disposers) {
+			try {
+				dispose();
+			} catch {
+				// An already-disposed registration is not an error.
+			}
+		}
+	}, 'dsh-noname: tools');
+}
+
+/* -------------------------------------------------------------------------- */
+/* Test surface                                                               */
+/* -------------------------------------------------------------------------- */
+
+/** Pure helpers exposed for `scripts/selftest.mjs`; not part of the plugin API. */
+export const __internal = {
+	normalizeForm,
+	synthesizeFiles,
+	synthesizeSkill,
+	matchSkills,
+	extractTopLevelEntry,
+	codeFromSource,
+	balances,
+	inspectFile,
+	bigrams,
+	loadLibrary,
+	parseDataUrl,
+	pngSize,
+};

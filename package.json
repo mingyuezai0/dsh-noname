@@ -1,0 +1,63 @@
+{
+  "name": "dsh-noname",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Noname (无名杀) custom-general forge for DeepSeek Harness: a reference library distilled from 5887 engine skills, AI-assisted skill code, portrait cropping, background jobs, drafts, history, favorites and versioned optimization.",
+  "author": {
+    "name": "mingyuezai0",
+    "url": "https://github.com/mingyuezai0"
+  },
+  "homepage": "https://github.com/mingyuezai0/dsh-noname#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mingyuezai0/dsh-noname.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mingyuezai0/dsh-noname/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "library/reference.json",
+    "library/summary.md",
+    "scripts/build-library.mjs",
+    "scripts/selftest.mjs",
+    "scripts/router-test.mjs",
+    "locale/*.json",
+    "docs",
+    "README.md",
+    "SPEC.md",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "cordis",
+    "plugin",
+    "noname",
+    "sgs",
+    "character",
+    "skill"
+  ],
+  "license": "MIT"
+}

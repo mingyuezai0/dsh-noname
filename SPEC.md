@@ -1,0 +1,337 @@
+# dsh-noname · 接口契约（Host / Client / Library 共用）
+
+本文件是 Host 半（`index.js`）、Client 半（`client.js`）、参考库（`library/reference.json`）三方唯一的契约来源。
+改接口先改这里。
+
+## 0. 常量
+
+| 项 | 值 |
+| --- | --- |
+| 包名 / loader 行 id / client module id | `dsh-noname` |
+| 主面板 key（`main` 槽） | `dsh-noname` |
+| 侧栏入口 id（`sidebar.panellist` 槽） | `dsh-noname` |
+| HTTP 前缀 | `/dsh-noname/api` |
+| 数据目录（插件自身状态） | `$DSH_HOME/dsh-noname` |
+| locale 命名空间 | `dsh-noname` |
+| 工作区内三个文件夹 | `收藏` / `历史记录` / `制作中` |
+| 历史记录上限 | 30 条（超出删最旧） |
+
+面板 id 用 `ctx.layout.selectPanel('dsh-noname')` 可主动切到本面板。
+
+## 1. 文件布局
+
+```
+dsh-noname/
+  package.json           # name=dsh-noname, dsh.bundle.patch, dsh.client
+  cordis.patch.yml       # insert: - id: dsh-noname  name: dsh-noname
+  index.js               # Host 半（route + 生成 + 记录 + agent 工具）
+  client.js              # Client 半（侧栏入口 + 主面板）
+  library/reference.json # 参考库（脚本生成，随包分发）
+  library/summary.md     # 参考库的人读摘要
+  scripts/build-library.mjs
+  docs/DETAIL.md
+  locale/en.json  locale/zh.json
+  icon.svg
+  README.md
+```
+
+## 2. 参考库 `library/reference.json`
+
+```jsonc
+{
+  "version": 1,
+  "generatedAt": "2026-12-09T..Z",
+  "source": {
+    "root": "D:\\deepseek project\\无名杀\\noname",
+    "packs": [{ "id": "standard", "skills": 120 }],
+    "filesScanned": 64,
+    "skillsTotal": 7000,
+    "withDescription": 6600
+  },
+  "categories": [
+    {
+      "id": "lock",              // 见下表
+      "name": "锁定技",
+      "kind": "marker | mechanic",  // marker = 官方类别标记, mechanic = 代码结构归纳
+      "summary": "一句话定义 + 什么时候该用",
+      "design": ["制作想法 1", "制作想法 2"],
+      "api": ["forced: true", "不可取消 / 不触发选择"],
+      "count": 1234,
+      "examples": [
+        { "skill": "jianxiong", "name": "奸雄", "pack": "standard",
+          "description": "当你受到伤害后，你可以获得对你造成伤害的牌。",
+          "code": "jianxiong: {\n\ttrigger: {...}\n}", "note": "为什么它是范例" }
+      ]
+    }
+  ],
+  "index": [
+    { "id": "jianxiong", "name": "奸雄", "pack": "standard", "cats": ["trigger"],
+      "desc": "当你受到伤害后，……", "len": 812, "file": "character/standard/skills/jianxiong.js" }
+  ],
+  "snippets": { "core": [ { "title": "...", "code": "..." } ] }
+}
+```
+
+类别 id 固定集合（`cats` 与 UI 勾选项一一对应）：
+
+| id | 中文 | 判定来源 |
+| --- | --- | --- |
+| `normal` | 普通技 | 面板默认项：描述里没有官方类别标记、也不归入下面任何结构类别 |
+| `lock` | 锁定技 | 描述含「锁定技」或代码 `forced: true` + 无选择 |
+| `zhu` | 主公技 | 描述含「主公技」或 `zhuSkill: true` |
+| `awake` | 觉醒技 | 描述含「觉醒技」或 `skillAnimation` + `mark` + `init` |
+| `limited` | 限定技 | 描述含「限定技」或 `mark` + `usable` + 不可重置 |
+| `convert` | 转换技 | 描述含「转换技」或 `toggle` / `round` 状态切换 |
+| `mission` | 使命技 | 描述含「使命技」或 `mark` + 成功/失败分支 |
+| `hidden` | 隐匿技 | 描述含「隐匿技」或 `isUnseen` / `hiddenSkill` |
+| `formation` | 阵法技 | 描述含「阵法技」或 `formation` / `frequent` 的阵法 |
+| `persist` | 持恒技 | 描述含「持恒技」或 `persistSkill` / `equipSkill` 常驻 |
+| `derivation` | 衍生技 | `derivation` 字段或描述「衍生技」 |
+| `trigger` | 触发技 | 有 `trigger` 字段 |
+| `active` | 主动技 | 有 `enable`（phaseUse / chooseToUse / chooseToRespond） |
+| `phase` | 阶段技 | `enable: 'phaseUse'` + `usable` 计数 |
+| `global` | 全局技 | `trigger: { global: ... }`（引擎里没有 `global: true` 这种字段，全部用全局触发声明） |
+| `equip` | 装备技 | `equipSkill: true` |
+
+补充约定：
+
+- 类别由**描述开头的官方标记串**（`锁定技，…` / `主公技，限定技。…`）优先判定，其次才看代码字段；排除式描述（「所有不为锁定技、限定技、觉醒技的技能」）不算标记。
+- 一个技能可以有多个类别；`cats: []` 表示纯被动或纯展示技能（约 1.5%），这类技能只在用户没勾类别时参与相似度匹配，不参与类别匹配。
+- `phase` 是 `active` 的子集（`enable: 'phaseUse'` + `usable`），所以 `cats sum > index.length`。
+- **`normal`（普通技）是面板的默认选项**，含义是「没有官方标记」：与任何其它类别同时出现时以其它类别为准（Host 会把它剔掉）。它只用于 UI 与参考库统计，不写进生成代码。
+
+### 2.1 参考库 v2（细分版）
+
+在 v1 结构上增加三个字段，Host 会用到 `categories` / `subcategories` / `matrix` / `codes` / `index` / `snippets`：
+
+```jsonc
+{
+  "version": 2,
+  "generatedAt": "…",
+  "source": { "root": "…", "packs": [...], "filesScanned": 66, "skillsTotal": 5887, "withDescription": 5390, "codes": 2000 },
+  "categories": [ /* 16 个，含 normal；每个 10 个范例 */ ],
+  "subcategories": [
+    { "id": "draw", "name": "摸牌", "kind": "effect", "summary": "…", "count": 812,
+      "examples": [ { "skill", "name", "pack", "description", "code", "note" } ] }   // 每个 5 个
+  ],
+  "matrix": [
+    { "event": "damageEnd", "name": "受到伤害后", "count": 371,
+      "tags": { "draw": 42, "discard": 31 }, "examples": [ /* 3 个 */ ] }
+  ],
+  "codes": { "<技能id>": "<源码全文>" },
+  "index": [ { "id", "name", "pack", "cats": [], "tags": [], "event": "damageEnd", "desc", "len", "file" } ],
+  "snippets": { "core": [ { "title", "code", "source" } ] }   // ≥28 段（当前 35）
+}
+```
+
+实测规模：16 类 × 10 范例、40 个子类 × 5 范例、60 行矩阵、2000 段源码、35 段公共写法，`reference.json` 约 8 MB，构建约 4 秒。
+
+- `subcategories.kind`：`effect`（效果动词：摸牌/弃牌/伤害/回复/判定/获得/视为使用/翻倍…）、`trigger`（时机：受伤后/使用牌后/阶段…）、`structure`（代码结构：多阶段/轮流/连锁/子技能…）。
+- `matrix` 是「时机 × 效果」的写法索引，用于生成前查「这个时机通常怎么写」。
+- `codes` 让 Host 在源码目录不可用时也能返回真实代码。
+
+## 3. HTTP API（全部 JSON，除 `/portrait` 返回 PNG）
+
+统一响应：成功 `{ ok: true, ... }`；失败 HTTP 4xx/5xx + `{ ok: false, error: "人话" }`。
+鉴权沿用 `connection.requestRejection(req)`；`connection` 缺失时视为拒绝。
+
+### GET `/dsh-noname/api/state`
+```jsonc
+{
+  "ok": true,
+  "workspace": { "path": "D:\\...", "ready": true,
+                 "counts": { "working": 1, "history": 3, "favorites": 2 } },
+  "nonameRoot": "D:\\deepseek project\\无名杀\\noname",
+  "nonameFound": true,
+  "library": { "version": 1, "generatedAt": "...", "skillsTotal": 7000,
+               "categories": [{ "id": "trigger", "name": "触发技", "count": 3200 }] },
+  "model": { "provider": "agent2api", "model": "deepseek-v4.1-flash", "label": "..." },
+  "pluginVersion": "1.1.0",
+  "records": [ RecordMeta ]
+}
+```
+`workspace.ready === false` 时 UI 必须只显示「选择工作区」引导页。
+
+约束：**每个武将最多一个 `zhu`（主公技）**，`isZhugong` 由它推导；多出来的 zhu 会被 Host 丢弃并保留其余类别。
+
+### RecordMeta
+```jsonc
+{ "id": "20261209-abc123", "name": "试验武将", "title": "无名杀·自制",
+  "sex": "male", "sexCustom": "", "group": "qun", "hp": 4, "maxHp": 4, "hujia": 0,
+  "status": "working | history | favorite",
+  "skillCount": 1, "skills": ["试验"], "portrait": true,
+  "generator": "ai | template",
+  "version": "1.0",          // 仅插件内使用，不写进任何生成文件
+  "iteration": 0,            // 0 = 首版，n = 第 n 次优化
+  "parentId": null,          // 上一版 id
+  "parentVersion": null,     // 上一版的版本号（有 basedOnVersion 时给出）
+  "rootId": "20261209-abc123",
+  "createdAt": "ISO", "updatedAt": "ISO" }
+```
+
+### 版本与「优化」
+- 每条记录都有 `version`（`1.0`、`1.1`…）。优化一次 = 由模型在当前文件上修 bug 与逻辑，**写成一条新记录**，`version` 次版本 +1、`iteration` +1、`parentId` 指向来源，旧记录原样保留（回退就是打开旧版本）。
+- 只能优化 `history` / `favorite` 的记录（`working` 会被拒绝：先「完成」）。
+- 历史记录上限 30 **只统计首版**（`iteration === 0`）；同一条血脉的版本最多保留 12 个（`VERSION_LIMIT`），保证新代码更差时总能退回上一版。
+- 版本号是插件内部记账：**不允许出现在 character.js / skill.js / translate.js / index.js / pinyin.js 里**。
+
+### POST `/optimize` `{ "id": "<来源记录id>", "hint"?: string, "autoInstall"?: boolean }`
+与 `/generate` 一样**立即返回任务**（`{ ok, job: JobBrief }`，`job.kind === 'optimize'`），用 `GET /job?id=` 取结果。
+`hint` 留空表示让模型自查。结果是 `GenerateResult` 加 `version`、`parentId`；`record.status` 继承来源（收藏里的优化结果仍在收藏）。
+没有可用模型时直接 400，不会用模板重写。
+
+### POST `/workspace` `{ "path": "D:\\..." }`
+创建 `收藏/历史记录/制作中`，写入设置；源码目录未设置时会顺带探测一次。返回
+`{ ok, workspace, nonameRoot, nonameFound, records }`。
+
+### POST `/detect` `{ "path"?: string }`
+在给定目录（默认当前工作区）周边探测无名杀源码（只探有限的几个位置，不扫盘）。命中就写进设置：
+`{ ok, found: "D:/.../noname" | "", candidates: [...], nonameRoot, nonameFound }`。
+
+### GET `/models`
+`{ ok, providers: [{ id, name, models: [{ id, name }] }], selected, effective, defaultModel }`。
+`selected` 是本插件自己选的模型（null = 跟随 DSH 默认），`effective` 是实际会用的路由。
+
+### POST `/settings` `{ "nonameRoot"?: string, "model"?: {provider,model} | null }`
+返回 `{ ok, nonameRoot, model }`。`model: null` 表示回到跟随 DSH 默认模型。
+
+### GET `/state`（补充字段）
+`nonameRoot`、`nonameFound`、`model`（实际生效的路由）、`usage`
+（`{ calls, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, lastUpdated, hitRate }`，
+`hitRate` 为缓存命中率百分比）、`draft`、`draftPortrait`、`jobs`（仅 running）。
+
+### GET `/library?category=trigger&limit=8`
+返回 `{ ok, categories: [...], examples: [...] }`；`category` 省略时只返回分类目录。
+`GET /library?skill=<id>` 返回单个技能全文 `{ ok, skill: {...} }`。
+
+### POST `/match` `{ "description": "...", "categories": ["lock"], "limit": 5 }`
+只做匹配不做生成：`{ ok, matches: [ { id, name, pack, description, score, code } ] }`。
+
+### POST `/generate` `{ "form": Form, "portraitDataUrl"?: string }`
+**立即返回任务，不等生成**：`{ ok: true, job: JobBrief }`。生成在 Host 后台跑，面板关掉/切页/刷新都不影响；
+面板用 `GET /job?id=` 轮询，回到页面时用 `state.jobs` 重新接上。
+
+生成结果写入 `制作中/<id>/`（`record.json`、五个 `.js`、可选 `portrait.png`），完成后任务里带完整结果：
+
+```jsonc
+// JobBrief
+{ "id": "job-xxx", "status": "running|done|error|cancelled", "stage": "matching|generating|writing",
+  "name": "武将名", "startedAt": "ISO", "recordId": "20261209-abc123" | null }
+
+// GET /job?id=  →  { ok, job: JobBrief & { error: string|null, result: GenerateResult|null } }
+
+// GenerateResult（done 时的 result）
+{ "ok": true, "id": "20261209-abc123", "pruned": ["被裁掉的最旧记录名"],
+  "record": RecordMeta,
+  "analysis": { "categories": ["lock"], "matches": [{ "id", "name", "pack", "score" }],
+                "notes": ["…"], "generator": "ai|template" },
+  "files": { "character.js": "…", "skill.js": "…", "translate.js": "…", "index.js": "…", "pinyin.js": "…" },
+  "warnings": ["…"],
+  "usage": { "inputTokens", "outputTokens", "cacheReadTokens", … } | null,  // 本次调用
+  "usageTotal": { "calls", "inputTokens", "outputTokens", "cacheReadTokens", "hitRate", … }, // 累计
+  "installed": { "packDir", "charId", "packageRegistered", "steps": ["…"] } | null }
+```
+
+### GET `/jobs` → `{ ok, jobs: [JobBrief] }`（含已结束的最近 12 条）
+
+### POST `/cancel` `{ "id": "<jobId>" }` → `{ ok, job: JobBrief }`；只有显式取消或 10 分钟超时会中止。
+
+### 草稿（半填的表单）
+
+| 接口 | 作用 |
+| --- | --- |
+| `GET /draft` | `{ ok, draft: Form|null, portrait: boolean }` |
+| `POST /draft` `{ "form": Form|null }` | 存/清半填表单；生成成功时 Host 自动清空 |
+| `POST /draft/clear` | 清表单与草稿立绘 |
+| `GET /draft/portrait` | 草稿立绘 PNG 字节流 |
+| `POST /draft/portrait` `{ "dataUrl" }` | 存草稿立绘（≤8 MB） |
+
+`GET /state` 里也带 `draft`、`draftPortrait`、`jobs`（仅 running），面板首屏一次拿全。
+
+
+### GET `/record?id=<id>`
+`{ ok, record: RecordMeta, files: { "skill.js": "..." }, portrait: true, analysis }`
+
+### POST `/record/file` `{ "id", "name", "content" }`
+覆盖保存单个文件，返回 `{ ok, updatedAt }`。
+
+### POST `/record/portrait` `{ "id", "dataUrl": "data:image/png;base64,..." }`
+写入 `portrait.png`（限 8 MB），返回 `{ ok, bytes, width, height }`。
+
+### GET `/portrait?id=<id>` → `image/png` 字节流。
+
+### POST `/record/status` `{ "id", "status": "working|history|favorite" }`
+在三个文件夹间移动目录；`history` 超 30 条删最旧。返回 `{ ok, record, counts }`。
+
+### POST `/record/delete` `{ "id" }` → 递归删除目录，返回 `{ ok, counts }`。
+
+### POST `/install` `{ "id", "packName"?: string }`
+把记录装进无名杀：`<nonameRoot>/apps/core/character/<pack>/` 写 `index.js/character.js/skill.js/translate.js/pinyin.js`，
+`<nonameRoot>/apps/core/image/character/<charId>.jpg` 写立绘（PNG→jpg 由浏览器端先转好再上传，Host 只落盘），
+并在 `<nonameRoot>/apps/core/game/package.js` 的 `character` 表插入 `pack: "中文包名"`（幂等）。
+返回 `{ ok, packDir, charId, packageRegistered, steps: [...] }`。
+
+### POST `/open-folder` `{ "id" }` → `{ ok }`（用 `explorer` 打开记录目录，尽力而为）。
+
+## 4. Form（生成入参）
+
+```jsonc
+{
+  "name": "试验武将",
+  "prefix": "SP",                 // 可选前缀
+  "pinyin": ["shi","yan","wu","jiang"], // 可选，空则 Host 用声母表兜底
+  "names": "试验|武将",           // 可选，姓氏类技能用
+  "sex": "male",                  // male | female | double | none | custom
+  "sexCustom": "",                // sex=custom 时的自由文本（写进 record 备注）
+  "group": "qun",                 // wei|shu|wu|qun|jin|shen|key|custom
+  "groupCustom": "",
+  "hp": 4,
+  "maxHp": 4,
+  "hujia": 0,
+  "isZhugong": false,             // 已废弃：现在由技能里的 zhu 类别推导（旧记录仍兼容）
+  "packName": "shiyan",           // 包名（小写字母），留空则 Host 用拼音生成
+  "autoInstall": false,           // 生成后自动装进探测到的无名杀目录
+  "skills": [
+    { "name": "试验", "description": "出牌阶段限一次，你可以弃置一张牌，然后摸两张牌。",
+      "categories": ["active", "phase"], "audio": 2 }
+  ]
+}
+```
+
+## 5. Client 半契约
+
+```js
+window.__ModuleLoader__.load({
+  id: 'dsh-noname',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        /* 注册 locale、注入 CSS、注册 main + sidebar.panellist 两个槽 */
+      },
+    };
+  },
+});
+```
+
+- `main` 注册：`ctx.slots.inject('main', () => ctx.slots.register({ name:'main', key:'dsh-noname', locale:'dsh-noname', inject: () => ({ locale: ctx.locale }) }, Page))`
+- 侧栏：`ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name:'sidebar.panellist', id:'dsh-noname', order: 35, locale:'dsh-noname', label: () => t('panel') }, PanelIcon))`
+- 样式只用主题 token `--dsw-alias-*`；不 `require` 任何 `@deepseek-ai/*` 运行包；不写 `document.body`。
+- 全部文案走 `ctx.locale.register('dsh-noname', { zh, en })` + `ctx.locale.bind('dsh-noname')`。
+- 选工作区目录：`ctx.uiWorkspace.pickDirectory()`（需要 `inject: ['slots','locale','uiWorkspace']`）。
+- 所有请求 `fetch('/dsh-noname/api/...')`；失败把 `error` 原样显示。
+
+## 6. Agent 工具
+
+四个工具与路由共用同一份实现（`apply()` 里的闭包），不是第二套逻辑：
+
+| 工具 | 参数 | 落到哪个实现 |
+| --- | --- | --- |
+| `noname_forge_state` | 无 | `statePayload()` |
+| `noname_forge_library` | `category` / `skill` / `description` / `categories` / `limit` | `loadLibrary()`、`codeFromSource()`、`matchSkills()` |
+| `noname_forge_generate` | 表单字段 + `workspace`（首次使用时必填） | `runGenerate()` |
+| `noname_forge_records` | `action: list/get/status/delete`、`id`、`status` | `listRecords` / `findRecord` / `moveRecord` / `rmSync` |
+
+工具返回纯文本（`output.schema.type = 'string'`），便于对话里直接阅读。
