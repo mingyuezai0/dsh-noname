@@ -2280,7 +2280,11 @@ function recordEntries(record, files) {
 			pinyinLines.push(trimmed.endsWith(',') ? trimmed : `${trimmed},`);
 		}
 	}
-	return { characterBody: attachSkills(body, record.ids?.skills ?? []), skills, translateLines, pinyinLines };
+	// `ids.skills` is the full list the record replaces; `ids.owned` (when present)
+	// is what the character actually starts with — derivations like 狂澜 are
+	// granted later and must not be attached at character creation.
+	const owned = Array.isArray(record.ids?.owned) ? record.ids.owned : record.ids?.skills ?? [];
+	return { characterBody: attachSkills(body, owned), skills, translateLines, pinyinLines };
 }
 
 /**

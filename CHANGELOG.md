@@ -1,5 +1,27 @@
 # 更新日志
 
+## v1.2.6
+
+### 真正的原因：角色开局就带着「狂澜」
+- 角色技能表一直是 `["dnmvp4b_skill1", "dnmvp4b_skill2", "dnmvp4b_ce"]`——**开局就有狂澜**。于是：
+  - 奇策的 `filter` 里那句 `!player.hasSkill("dnmvp4b_skill2")` 开局即为假 → 重算一次都没跑 → 「策」永远是 3；
+  - 狂澜开局就生效，第一次受伤就扣掉 3 个「策」→ 触发「弃掉最后一个策：回满血 + 摸 12 张」→ 看着像“直接觉醒/获得 12 张牌”。
+- 现在角色开局只带 **奇策 + 策标记**：`skills: ["dnmvp4b_skill1", "dnmvp4b_ce"]`；狂澜通过觉醒 `addSkills` 获得。
+- 狂澜再加双保险：`filter` 要求 `player.storage.dnmvp4b_awakened`，没觉醒绝不生效。
+- 记录新增 `ids.owned`（角色实际拥有的技能）与 `ids.skills`（要替换的定义）分离，覆盖安装不会把派生技能塞回角色身上。
+
+### 桩验证（用真实 skill.js 跑）
+```
+init → 策 3, skills: dnmvp4b_skill1,dnmvp4b_ce
+开局 filter：奇策 true / 狂澜 false
+弃牌堆 2 张锦囊 → 策 5（日志：弃牌堆锦囊 2 张 → 策 ×5）
+9 张 + 已受伤 → 策 12 → awaken / loseMaxHp / addSkills dnmvp4b_skill2
+觉醒后 filter：奇策 false / 狂澜 true
+```
+
+### 数据
+- 记录 **V2.1**（`20261210011500-v21xun`）。
+
 ## v1.2.5
 
 ### 修「没弃牌就觉醒」：加弃牌堆基线
