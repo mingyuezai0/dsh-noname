@@ -177,6 +177,8 @@ window.__ModuleLoader__.load({
 			optHint: '这一轮要修的点（留空就让 AI 自查）',
 			optHintPlaceholder: '例如：觉醒技在判定阶段后不再触发，顺手修掉',
 			optAutoInstall: '同时自动安装到无名杀',
+			optOverwrite: '覆盖旧武将代码（直接覆盖安装）',
+			optOverwriteHint: '勾上后这次优化会直接覆盖安装到所选包，同 id 的旧武将代码被替换掉；改动前的文件仍会备份。',
 			optStart: '开始优化',
 			optCancel: '取消',
 			optBusy: '优化中…',
@@ -296,6 +298,8 @@ window.__ModuleLoader__.load({
 			resultDirty: '有未保存的修改',
 			resultDone: '完成（存入历史记录）',
 			resultInstall: '安装到无名杀',
+			resultInstallOverwrite: '覆盖安装',
+			resultInstallOverwriteHint: '把同一个武将 id 的旧代码替换成这一版（改动前仍会备份）。',
 			resultInstalling: '安装中…',
 			resultInstallSteps: '安装步骤',
 			resultInstallDone: '已安装到 {path}',
@@ -420,6 +424,8 @@ window.__ModuleLoader__.load({
 			optHint: 'What to fix in this round (leave it empty and the model self-reviews)',
 			optHintPlaceholder: 'e.g. the awakening skill stops triggering after the judgement phase; fix that too',
 			optAutoInstall: 'Also install into Noname',
+			optOverwrite: 'Overwrite the old general code (install over it)',
+			optOverwriteHint: 'When checked, this run installs straight into the chosen pack and replaces the general with the same id; the previous files are still backed up.',
 			optStart: 'Start optimizing',
 			optCancel: 'Cancel',
 			optBusy: 'Optimizing…',
@@ -539,6 +545,8 @@ window.__ModuleLoader__.load({
 			resultDirty: 'Unsaved changes',
 			resultDone: 'Done (keep in history)',
 			resultInstall: 'Install into Noname',
+			resultInstallOverwrite: 'Install over it',
+			resultInstallOverwriteHint: 'Replace the general with the same id by this version (previous files are still backed up).',
 			resultInstalling: 'Installing…',
 			resultInstallSteps: 'Install steps',
 			resultInstallDone: 'Installed to {path}',
@@ -2242,6 +2250,7 @@ window.__ModuleLoader__.load({
 			const record = asMap(props.record);
 			const [hint, setHint] = React.useState('');
 			const [autoInstall, setAutoInstall] = React.useState(false);
+			const [overwrite, setOverwrite] = React.useState(false);
 			const version = recordVersion(record);
 			const installReady = props.rootReady === true;
 			const busy = props.busy === true;
@@ -2283,8 +2292,36 @@ window.__ModuleLoader__.load({
 					'nn-optActions',
 					null,
 					btn(
+						'nn-switchBtn',
+						{
+							role: 'switch',
+							'aria-checked': overwrite === true,
+							'aria-label': t('optOverwrite'),
+							disabled: !installReady,
+							onClick: () => {
+								if (!installReady) return;
+								setOverwrite(overwrite !== true);
+							},
+						},
+						span('nn-switchTrack', null, span('nn-switchKnob')),
+						span(null, null, t('optOverwrite')),
+					),
+					span('nn-fieldHint', null, installReady ? t('optOverwriteHint') : t('autoInstallNeedRoot')),
+				),
+				div(
+					'nn-optActions',
+					null,
+					btn(
 						'nn-btn nn-btnSmall nn-btnPrimary',
-						{ disabled: busy, onClick: () => props.onSubmit({ hint: hint.trim(), autoInstall: autoInstall === true }) },
+						{
+							disabled: busy,
+							onClick: () =>
+								props.onSubmit({
+									hint: hint.trim(),
+									autoInstall: autoInstall === true || overwrite === true,
+									overwrite: overwrite === true,
+								}),
+						},
 						busy ? t('optBusy') : t('optStart'),
 					),
 					btn('nn-btn nn-btnSmall', { onClick: props.onCancel }, t('optCancel')),
@@ -2496,8 +2533,9 @@ window.__ModuleLoader__.load({
 				}
 			};
 
-			const install = async () => {
+			const install = async (options) => {
 				if (busy !== '') return;
+				const overwrite = asMap(options).overwrite === true;
 				setBusy('install');
 				setSteps(null);
 				let jpeg = null;
@@ -2511,6 +2549,7 @@ window.__ModuleLoader__.load({
 					const base = { id: result.id };
 					const packId = asText(record.packId, '');
 					if (packId !== '') base.packId = packId;
+					if (overwrite) base.overwrite = true;
 					try {
 						payload = await api('/install', {
 							body: jpeg === null ? base : { ...base, portraitJpeg: jpeg },
@@ -2724,7 +2763,12 @@ window.__ModuleLoader__.load({
 					null,
 					btn('nn-btn nn-btnPrimary', { onClick: () => props.onStatus(result.id, 'history') }, t('resultDone')),
 					btn('nn-btn', { onClick: () => props.onStatus(result.id, isFavorite ? 'restore' : 'favorite') }, isFavorite ? t('recUnfavorite') : t('recFavorite')),
-					btn('nn-btn', { disabled: busy !== '', onClick: install }, busy === 'install' ? t('resultInstalling') : t('resultInstall')),
+					btn('nn-btn', { disabled: busy !== '', onClick: () => void install({}) }, busy === 'install' ? t('resultInstalling') : t('resultInstall')),
+					btn(
+						'nn-btn',
+						{ disabled: busy !== '', title: t('resultInstallOverwriteHint'), onClick: () => void install({ overwrite: true }) },
+						t('resultInstallOverwrite'),
+					),
 					optimizable
 						? btn(
 								'nn-btn',
@@ -3370,7 +3414,13 @@ window.__ModuleLoader__.load({
 				setElapsed(0);
 				try {
 					const payload = await api('/optimize', {
-						body: { id, hint: asText(opts.hint, '').trim(), autoInstall: opts.autoInstall === true },
+						body: {
+							id,
+							hint: asText(opts.hint, '').trim(),
+							autoInstall: opts.autoInstall === true,
+							overwrite: opts.overwrite === true,
+							packId: defaultPack,
+						},
 						timeout: 30000,
 					});
 					const brief = asMap(payload.job);

@@ -1826,11 +1826,100 @@ function addObjectEntries(text, block, indent) {
 	})();
 	const headRaw = text.slice(0, end);
 	const tail = text.slice(end);
-	// The previous last entry must end with a comma, or the splice is invalid.
+	// The previous last entry must be followed by a comma, or the splice is
+	// invalid. It can end with `}` (an object), `"` (a string), a digit or `]`,
+	// so the check is on the last significant character, not on `}` alone.
 	const trimmed = headRaw.replace(/[ \t\r\n]+$/, '');
-	const head = trimmed.endsWith('}') ? `${trimmed},${headRaw.slice(trimmed.length)}` : headRaw;
+	const lastChar = trimmed.slice(-1);
+	const needsComma = lastChar !== '' && lastChar !== '{' && lastChar !== ',';
+	const head = needsComma ? `${trimmed},${headRaw.slice(trimmed.length)}` : headRaw;
 	const open = head.endsWith('\n') ? head : `${head}\n`;
 	return `${open}${body}\n${tail}`;
+}
+
+/** @returns the key an object-literal entry starts with, or '' when it has none. */
+function entryKey(chunk) {
+	// An entry may be preceded by its own comment lines, which belong to it.
+	let text = String(chunk ?? '');
+	for (;;) {
+		const before = text;
+		text = text.replace(/^\s+/, '');
+		text = text.replace(/^\/\/[^\n]*\n?/, '');
+		text = text.replace(/^\/\*[\s\S]*?\*\//, '');
+		if (text === before) break;
+	}
+	const match = /^(?:["'`])?([^"'`:\s,()[\]]+)(?:["'`])?\s*[:,]/.exec(text);
+	return match === null ? '' : match[1];
+}
+
+/**
+ * Drop whole entries from the object one module exports.
+ *
+ * Overwriting an installed general has to remove the previous character,
+ * skills, texts and pinyin first: appending a second entry for the same id
+ * would duplicate it instead of replacing it.
+ * @returns the patched text plus the keys that were actually removed.
+ */
+function removeObjectEntries(text, keys) {
+	const wanted = new Set((keys ?? []).filter((key) => typeof key === 'string' && key !== ''));
+	if (wanted.size === 0) return { text, removed: [] };
+	const start = findExportedObject(text);
+	if (start === -1) return { text, removed: [] };
+	const end = matchingBrace(text, start);
+	if (end === -1) return { text, removed: [] };
+	const inner = text.slice(start + 1, end);
+	const chunks = [];
+	let depth = 0;
+	let quote = null;
+	let current = '';
+	for (let index = 0; index < inner.length; index += 1) {
+		const char = inner[index];
+		current += char;
+		if (quote !== null) {
+			if (char === '\\') {
+				index += 1;
+				current += inner[index] ?? '';
+				continue;
+			}
+			if (char === quote) quote = null;
+			continue;
+		}
+		if (char === '"' || char === "'" || char === '`') {
+			quote = char;
+			continue;
+		}
+		if (char === '{' || char === '[' || char === '(') {
+			depth += 1;
+			continue;
+		}
+		if (char === '}' || char === ']' || char === ')') {
+			depth -= 1;
+			continue;
+		}
+		if (depth === 0 && char === ',') {
+			chunks.push(current);
+			current = '';
+		}
+	}
+	if (current.trim() !== '') chunks.push(current);
+	const removed = [];
+	const kept = [];
+	for (const chunk of chunks) {
+		const key = entryKey(chunk);
+		if (key !== '' && wanted.has(key)) {
+			removed.push(key);
+			continue;
+		}
+		kept.push(chunk.replace(/^[\s,]+/, '').replace(/[\s,]+$/, ''));
+	}
+	if (removed.length === 0) return { text, removed: [] };
+	const indent = entryIndent(text);
+	const body = kept
+		.filter((chunk) => chunk !== '')
+		.map((chunk) => `${indent}${chunk}`)
+		.join(',\n');
+	const next = `${text.slice(0, start + 1)}${body === '' ? '' : `\n${body}\n`}${text.slice(end)}`;
+	return { text: next, removed };
 }
 
 /** @returns the display names of the packs the checkout registers. */
@@ -1925,7 +2014,10 @@ function recordEntries(record, files) {
 			const trimmed = line.trim();
 			if (trimmed === '') continue;
 			// The pack name key would clash with the host pack's own key.
-			if (!trimmed.startsWith(`${record.ids?.pack}:`)) translateLines.push(trimmed);
+			if (trimmed.startsWith(`${record.ids?.pack}:`)) continue;
+			// Every line must end with a comma: the last entry of a generated
+			// file does not, and a multi-line splice would then be invalid.
+			translateLines.push(trimmed.endsWith(',') ? trimmed : `${trimmed},`);
 		}
 	}
 	const pinyinSource = files['pinyin.js'] ?? '';
@@ -1935,7 +2027,8 @@ function recordEntries(record, files) {
 	if (pStart !== -1 && pEnd !== -1) {
 		for (const line of pinyinSource.slice(pStart + 1, pEnd).split('\n')) {
 			const trimmed = line.trim();
-			if (trimmed !== '') pinyinLines.push(trimmed);
+			if (trimmed === '') continue;
+			pinyinLines.push(trimmed.endsWith(',') ? trimmed : `${trimmed},`);
 		}
 	}
 	return { characterBody: attachSkills(body, record.ids?.skills ?? []), skills, translateLines, pinyinLines };
@@ -2038,47 +2131,67 @@ function completeGeneratedPack(dir, record, backupDir) {
  * no longer balances is restored, so a bad splice can never leave a broken pack.
  * @returns `{ steps, backupDir }`.
  */
-function appendToExistingPack(nonameRoot, packId, record, files, logger) {
+function appendToExistingPack(nonameRoot, packId, record, files, logger, options = {}) {
 	const dir = join(nonameRoot, 'apps', 'core', 'character', packId);
 	if (!existsSync(dir)) throw new ForgeError(`包里没有 ${packId} 这个目录`);
+	const overwrite = options.overwrite === true;
 	const entries = recordEntries(record, files);
 	const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
-	const backupDir = join(dataDir(), 'backups', `${stamp}-${packId}`);
+	const backupDir = join(dataDir(), 'backups', `${stamp}-${packId}${overwrite ? '-overwrite' : ''}`);
 	const steps = [];
 	const touched = [];
-	const write = (name, next) => {
+	const write = (name, next, verb) => {
 		const file = join(dir, name);
 		const before = readFileSync(file, 'utf8');
 		mkdirSync(backupDir, { recursive: true });
 		writeFileSync(join(backupDir, name), before, 'utf8');
 		writeFileSync(file, next, 'utf8');
 		touched.push({ name, before });
-		steps.push(`已追加到 character/${packId}/${name}`);
+		steps.push(`${verb} character/${packId}/${name}`);
+	};
+	// Overwrite first drops the entries this record ships, then appends the new
+	// ones, so the pack keeps exactly one entry per id.
+	const mergeEntries = (before, sourceText, keys, block) => {
+		const stripped = overwrite ? removeObjectEntries(sourceText, keys).text : sourceText;
+		return addObjectEntries(stripped, block, entryIndent(before));
 	};
 	const characterFile = join(dir, 'character.js');
 	const characterText = readFileSync(characterFile, 'utf8');
 	const characterId = String(record.ids?.character ?? '');
-	if (characterText.includes(`${characterId}:`)) throw new ForgeError(`包里已经有 ${characterId}，先删掉旧的再装`);
-	write('character.js', addObjectEntries(characterText, asEntry(entries.characterBody), entryIndent(characterText)));
+	if (!overwrite && characterText.includes(`${characterId}:`)) throw new ForgeError(`包里已经有 ${characterId}，先删掉旧的再装`);
+	write(
+		'character.js',
+		mergeEntries(characterText, characterText, [characterId], asEntry(entries.characterBody)),
+		overwrite ? '已覆盖到' : '已追加到',
+	);
 	const skillFile = join(dir, 'skill.js');
 	if (entries.skills.length > 0) {
 		if (!isFile(skillFile)) throw new ForgeError(`包里没有 skill.js，无法追加技能`);
 		const skillText = readFileSync(skillFile, 'utf8');
-		for (const id of record.ids?.skills ?? []) {
-			if (skillText.includes(`${id}:`)) throw new ForgeError(`包里已经有技能 ${id}，先删掉旧的再装`);
+		const skillIds = (record.ids?.skills ?? []).map(String).filter((id) => id !== '');
+		if (!overwrite) {
+			for (const id of skillIds) {
+				if (skillText.includes(`${id}:`)) throw new ForgeError(`包里已经有技能 ${id}，先删掉旧的再装`);
+			}
 		}
 		const skillBlock = entries.skills.map(asEntry).filter((item) => item !== '').join('\n');
-		write('skill.js', addObjectEntries(skillText, skillBlock, entryIndent(skillText)));
+		write('skill.js', mergeEntries(skillText, skillText, skillIds, skillBlock), overwrite ? '已覆盖到' : '已追加到');
 	}
 	const translateFile = join(dir, 'translate.js');
 	if (isFile(translateFile) && entries.translateLines.length > 0) {
 		const translateText = readFileSync(translateFile, 'utf8');
-		write('translate.js', addObjectEntries(translateText, entries.translateLines.join('\n'), entryIndent(translateText)));
+		const translateKeys = entries.translateLines.map(entryKey).filter((key) => key !== '');
+		write(
+			'translate.js',
+			mergeEntries(translateText, translateText, translateKeys, entries.translateLines.join('\n')),
+			overwrite ? '已覆盖到' : '已追加到',
+		);
 	}
 	const pinyinFile = join(dir, 'pinyin.js');
 	if (isFile(pinyinFile) && entries.pinyinLines.length > 0) {
 		const pinyinText = readFileSync(pinyinFile, 'utf8');
-		write('pinyin.js', addObjectEntries(pinyinText, entries.pinyinLines.join('\n'), entryIndent(pinyinText)));
+		const pinyinKeys = entries.pinyinLines.map(entryKey).filter((key) => key !== '');
+		write('pinyin.js', mergeEntries(pinyinText, pinyinText, pinyinKeys, entries.pinyinLines.join('\n')), overwrite ? '已覆盖到' : '已追加到');
 	}
 	// A pack whose index.js returns `pinyin` (singular) never boots, because
 	// loadCharacter walks the returned keys and reads an undefined lib table.
@@ -2280,7 +2393,13 @@ function recordMeta(record) {
 		maxHp: Number(record.maxHp) || 0,
 		hujia: Number(record.hujia) || 0,
 		status: record.status,
-		skillCount: Array.isArray(record.ids?.skills) ? record.ids.skills.length : 0,
+		// The panel counts the skills the player sees; hidden mark holders that a
+		// record ships (for example 策) are internal and should not inflate it.
+		skillCount: Array.isArray(record.form?.skills)
+			? record.form.skills.length
+			: Array.isArray(record.ids?.skills)
+				? record.ids.skills.length
+				: 0,
 		skills: formSkillNames(record),
 		packId: String(record.ids?.pack ?? record.form?.packName ?? ''),
 		charId: String(record.ids?.character ?? record.form?.characterId ?? ''),
@@ -2803,7 +2922,7 @@ async function autoPinyin(ctx, route, name, signal) {
 			const file = join(record.__dir, name);
 			if (isFile(file)) files[name] = readFileSync(file, 'utf8');
 		}
-		const appended = appendToExistingPack(settings.nonameRoot, pack, record, files, ctx.logger);
+		const appended = appendToExistingPack(settings.nonameRoot, pack, record, files, ctx.logger, { overwrite: options.overwrite === true });
 		steps.push(...appended.steps);
 		const backupDir = appended.backupDir;
 		steps.push(...completeGeneratedPack(target, record, backupDir));
@@ -2839,7 +2958,7 @@ async function autoPinyin(ctx, route, name, signal) {
 					: `检测到你在用构建产物：dist/character/${pack}.js 里还没有 ${characterId}，需要用启动器 [2]「构建并预览」或 [3]「仅重建」，或者改用 [1] 开发模式`,
 			);
 		}
-		return { packDir: target, charId: characterId, packageRegistered: true, steps, backupDir, mode: 'append', packId: pack };
+		return { packDir: target, charId: characterId, packageRegistered: true, steps, backupDir, mode: options.overwrite === true ? 'overwrite' : 'append', packId: pack };
 	};
 
 	/**
@@ -2942,7 +3061,7 @@ async function autoPinyin(ctx, route, name, signal) {
 		let installed = null;
 		if (options.autoInstall === true) {
 			try {
-				installed = installRecord({ ...record, __dir: dir }, {});
+				installed = installRecord({ ...record, __dir: dir }, { overwrite: options.overwrite === true, packId: options.packId });
 			} catch (error) {
 				warnings.push(`自动安装失败：${error?.message ?? error}`);
 				record.warnings = warnings;
@@ -3286,7 +3405,12 @@ async function autoPinyin(ctx, route, name, signal) {
 				if (source === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
 				if (source.status === 'working') return sendJson(res, 400, { ok: false, error: '先把它「完成」存进历史记录或收藏，再优化' });
 				if (effectiveRoute() === null) return sendJson(res, 400, { ok: false, error: '优化需要可用的模型，请先在顶部选择模型' });
-				const job = startOptimizeJob(source, { hint: body.hint, autoInstall: body.autoInstall === true });
+				const job = startOptimizeJob(source, {
+					hint: body.hint,
+					autoInstall: body.autoInstall === true,
+					overwrite: body.overwrite === true,
+					packId: typeof body.packId === 'string' ? body.packId : undefined,
+				});
 				return sendJson(res, 200, { ok: true, job: jobBrief(job) });
 			}
 
@@ -3311,7 +3435,7 @@ async function autoPinyin(ctx, route, name, signal) {
 				const result = installRecord(record, {
 					packId: body.packId ?? body.packName,
 					portraitJpeg: body.portraitJpeg,
-					mode: body.mode,
+					overwrite: body.overwrite === true,
 				});
 				return sendJson(res, 200, { ok: true, ...result });
 			}
@@ -3606,7 +3730,8 @@ function registerTools(ctx, handle) {
 				id: { type: 'string', description: '记录 id' },
 				status: { type: 'string', enum: ['working', 'history', 'favorite'], description: '目标状态' },
 				hint: { type: 'string', description: 'optimize 时这一轮要修的点，留空则让模型自查' },
-				packId: { type: 'string', description: 'install 时要装进的包（游戏里已有的包，如 diy）；省略则装进记录自己的包，该包不存在时落回 diy' },
+				packId: { type: 'string', description: 'install/optimize 时要装进的包（游戏里已有的包，如 diy）；省略则装进记录自己的包，该包不存在时落回 diy' },
+				overwrite: { type: 'boolean', description: 'install/optimize 时是否覆盖旧武将代码（同 id 就地替换，备份照旧）' },
 			},
 			required: ['action'],
 			additionalProperties: false,
@@ -3644,7 +3769,11 @@ function registerTools(ctx, handle) {
 			}
 			if (input.action === 'optimize') {
 				if (record.status === 'working') return '先把它「完成」存进历史记录或收藏，再优化。';
-				const out = await handle.optimize(record, { hint: String(input.hint ?? '') }, new AbortController().signal);
+				const out = await handle.optimize(
+					record,
+					{ hint: String(input.hint ?? ''), autoInstall: input.overwrite === true, overwrite: input.overwrite === true, packId: typeof input.packId === 'string' ? input.packId : undefined },
+					new AbortController().signal,
+				);
 				return [
 					`已生成 ${out.record.name} V${out.version}（id ${out.id}，基于 V${displayVersion(record)}）`,
 					...(out.analysis.notes ?? []).map((note) => `- ${note}`),
@@ -3654,9 +3783,12 @@ function registerTools(ctx, handle) {
 				].join('\n');
 			}
 			if (input.action === 'install') {
-				const out = handle.install(record, { packId: typeof input.packId === 'string' ? input.packId : undefined });
+				const out = handle.install(record, {
+					packId: typeof input.packId === 'string' ? input.packId : undefined,
+					overwrite: input.overwrite === true,
+				});
 				return [
-					`已安装：${record.name} → ${out.packId}（追加进已有包）`,
+					`已安装：${record.name} → ${out.packId}（${out.mode === 'overwrite' ? '覆盖旧武将' : '追加进已有包'}）`,
 					...(out.steps ?? []).map((line) => `- ${line}`),
 					out.backupDir === '' ? '' : `备份：${out.backupDir}`,
 				]
@@ -3707,7 +3839,11 @@ export const __internal = {
 	generateFiles,
 	streamOnce,
 	findExportedObject,
+	matchingBrace,
+	entryIndent,
 	addObjectEntries,
+	removeObjectEntries,
+	entryKey,
 	recordEntries,
 	appendToExistingPack,
 	listPacks,

@@ -389,6 +389,19 @@ try {
 		JSON.stringify({ character: __internal.parsesAsModule(diyCharacter), skill: __internal.parsesAsModule(diySkill) }),
 	);
 
+	console.log('8.7) 覆盖安装（同 id 就地替换）');
+	const diyRecordId = String(diyJob?.result?.id ?? '');
+	const dupInstall = await call('install', { method: 'POST', body: { id: diyRecordId, packId: 'diy' } });
+	check('不勾覆盖时同 id 被拦下', dupInstall.status !== 200 && /已经有/.test(String(dupInstall.json?.error ?? '')), JSON.stringify(dupInstall.json).slice(0, 200));
+	const overInstall = await call('install', { method: 'POST', body: { id: diyRecordId, packId: 'diy', overwrite: true } });
+	check('覆盖安装返回 overwrite', overInstall.status === 200 && overInstall.json?.mode === 'overwrite', JSON.stringify(overInstall.json).slice(0, 200));
+	const overCharacter = readFileSync(join(diyDir, 'character.js'), 'utf8');
+	const overSkill = readFileSync(join(diyDir, 'skill.js'), 'utf8');
+	check('覆盖后角色 id 只出现一次', (overCharacter.match(/diy_zhuangbaojia\s*:/g) ?? []).length === 1, overCharacter.slice(0, 200));
+	check('覆盖后技能 id 只出现一次', (overSkill.match(/diy_skill1\s*:/g) ?? []).length === 1);
+	check('覆盖后旧技能还在', overSkill.includes('old_skill:'));
+	check('覆盖后文件仍能编译', __internal.parsesAsModule(overCharacter) && __internal.parsesAsModule(overSkill));
+
 	console.log('9) 删除');
 	const removed = await call('record/delete', { method: 'POST', body: { id: recordId } });
 	check('删除成功', removed.status === 200 && removed.json?.ok === true);
