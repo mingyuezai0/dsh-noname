@@ -1,5 +1,22 @@
 # 更新日志
 
+## v1.2.4
+
+### 找到「策」数量永远是 3 的真正原因
+- 上一版用 `game.getGlobalHistory("cardsDiscard")` 数牌。这个引擎的 `_status.globalHistory` 里只有 `cardMove / useCard / changeHp / everything / custom` 五个键，**没有 `cardsDiscard`**，取到的永远是 `undefined` → 数量恒为 3，看起来“不增加”。
+- 现在直接数**弃牌堆里实际存在的锦囊牌**：遍历 `ui.discardPile.childNodes`，用 `lib.card[node.name].type` 判断 `trick` / `delay`，`策 = min(3 + 张数, 12)`。重算幂等，触发几次都不会算错。
+
+### 觉醒条件与失效
+- 觉醒仍要求「已受伤 + 12 策」，触发后 `loseMaxHp()` 掉体力上限、`addSkills("dnmvp4b_skill2")` 拿到狂澜，并写 `player.storage.dnmvp4b_awakened = true`。
+- **觉醒后奇策彻底失效**：`filter` 同时检查 `hasSkill("dnmvp4b_skill2")` 与 `storage.dnmvp4b_awakened`，不再获得新的「策」。
+- 之前看到的「摸 12 张」不是觉醒，是狂澜扣掉最后一个「策」时的设计结算（回满血 + 摸 12）。
+
+### 桩验证
+- 弃牌堆 4 张锦囊 → `策 = 7`；9 张 → `策 = 12` 并依次执行 `awaken / loseMaxHp / addSkills`；觉醒后 `filter → false`。
+
+### 数据
+- 记录 **V1.9**（`20261210004000-v19xun`）。
+
 ## v1.2.3
 
 ### 「策」不再靠累加，改成按弃牌堆历史重算
