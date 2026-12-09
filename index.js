@@ -163,13 +163,38 @@ const DEFAULT_NONAME = '';
 const JOB_KEEP = 12;
 
 /**
- * Model output budget for one generation.
+ * Fallback output budget when a route does not declare its own limit.
  *
- * A reasoning model spends part of this budget on its thinking, so an
- * optimization that asks for every file can hit the limit before it writes any
- * code. `DSH_NONAME_MAX_TOKENS` overrides it for routes that allow more.
+ * The plugin asks the model first (`resolveModelInfo().defaultMaxTokens`) and
+ * only falls back to this number; `DSH_NONAME_MAX_TOKENS` overrides both.
  */
-const GENERATE_MAX_TOKENS = Math.max(1024, Number(process.env.DSH_NONAME_MAX_TOKENS) || 16000);
+const GENERATE_MAX_TOKENS = Math.max(1024, Number(process.env.DSH_NONAME_MAX_TOKENS) || 32000);
+
+/** @returns the output budget one route allows, preferring the model's own limit. */
+async function outputBudget(llm, route) {
+	if (route === null || route === undefined) return { tokens: GENERATE_MAX_TOKENS, source: 'fallback' };
+	const key = `${route.provider}\u0000${route.model}`;
+	const cached = outputBudgetCache.get(key);
+	if (cached !== undefined) return cached;
+	let value = { tokens: GENERATE_MAX_TOKENS, source: 'fallback' };
+	if (process.env.DSH_NONAME_MAX_TOKENS) value = { tokens: GENERATE_MAX_TOKENS, source: 'env' };
+	else {
+		try {
+			const info = typeof llm?.resolveModelInfo === 'function' ? await llm.resolveModelInfo(route.provider, route.model) : null;
+			const declared = Number(info?.defaultMaxTokens);
+			// A declared limit is the highest this route accepts; anything larger is
+			// rejected by the provider instead of being clamped.
+			if (Number.isFinite(declared) && declared >= 1024) value = { tokens: Math.floor(declared), source: 'model' };
+		} catch {
+			// Keep the fallback: an unreachable catalog must not block generation.
+		}
+	}
+	outputBudgetCache.set(key, value);
+	return value;
+}
+
+/** Resolved output budgets per provider/model, filled on first use. */
+const outputBudgetCache = new Map();
 
 /** Wall-clock limit for one background job, which outlives its request. */
 const JOB_TIMEOUT_MS = 600000;
@@ -1218,7 +1243,7 @@ ${examples.join('\n\n') || '（无）'}
  * @returns how heavy the prompt of one run is, with a per-file breakdown, so
  *   the panel can show the context size and offer to compress it.
  */
-function measurePrompt({ kind, form, source, files, hint, compress, lib, matches }) {
+function measurePrompt({ kind, form, source, files, hint, compress, lib, matches, maxTokens }) {
 	const snippets = lib?.snippets?.core ?? [];
 	const system = kind === 'optimize' ? OPTIMIZE_SYSTEM : CONVENTIONS;
 	const user =
@@ -1248,12 +1273,12 @@ function measurePrompt({ kind, form, source, files, hint, compress, lib, matches
 		systemTokens: estimateTokens(system),
 		userTokens: estimateTokens(user),
 		parts,
-		maxTokens: GENERATE_MAX_TOKENS,
+		maxTokens: Number.isFinite(Number(maxTokens)) && Number(maxTokens) > 0 ? Number(maxTokens) : GENERATE_MAX_TOKENS,
 	};
 }
 
 /** @returns one model reply as `{ text, usage }`. */
-async function streamOnce(llm, route, { system, user, signal }) {
+async function streamOnce(llm, route, { system, user, signal, maxTokens }) {
 	let text = '';
 	let failure = null;
 	let usage = null;
@@ -1263,7 +1288,7 @@ async function streamOnce(llm, route, { system, user, signal }) {
 		model: route.model,
 		system,
 		messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
-		maxTokens: GENERATE_MAX_TOKENS,
+		maxTokens: Number.isFinite(Number(maxTokens)) && Number(maxTokens) > 0 ? Number(maxTokens) : GENERATE_MAX_TOKENS,
 		signal,
 	});
 	for await (const chunk of stream) {
@@ -1744,6 +1769,9 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 		return { ...template, generator: 'template', usage: null, warnings: [...template.warnings, '当前没有可用的默认模型，已用内置模板生成。'] };
 	}
 	const system = optimizing ? override.system : CONVENTIONS;
+	// The route's own declared maximum is the default: asking for less is what
+	// truncates a long answer halfway through.
+	let budget = await outputBudget(llm, route);
 	let lastError = null;
 	const reasons = [];
 	let lastReply = '';
@@ -1759,7 +1787,7 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 					: override.user
 			: buildPrompt(form, compact ? matches.slice(0, 2) : matches, compact ? snippets.slice(0, 3) : snippets, compact);
 		try {
-			const reply = await streamOnce(llm, route, { system, user, signal });
+			const reply = await streamOnce(llm, route, { system, user, signal, maxTokens: budget.tokens });
 			lastReply = reply.text;
 			const parsed = parseModelReply(reply.text);
 			const accepted = acceptModelFiles(parsed.value, form, { partial: optimizing });
@@ -1785,6 +1813,15 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 			};
 		} catch (error) {
 			lastError = error;
+			// A route that rejects the declared maximum falls back to the plugin's
+			// own budget instead of failing the whole run.
+			const refused = /max.?tokens|INVALID|BAD_REQUEST|UNSUPPORTED|TOO_LARGE/i.test(`${error?.code ?? ''} ${error?.message ?? ''}`);
+			if (refused && budget.tokens > GENERATE_MAX_TOKENS) {
+				reasons.push(`输出上限 ${budget.tokens} 被这条路由拒绝，改成 ${GENERATE_MAX_TOKENS} 重试`);
+				budget = { tokens: GENERATE_MAX_TOKENS, source: 'fallback' };
+				outputBudgetCache.set(`${route.provider}\u0000${route.model}`, budget);
+				continue;
+			}
 			if (error?.retryShrink === true) compact = true;
 			if (error?.fatal === true) break;
 			reasons.push(attemptDescription(error));
@@ -1918,6 +1955,48 @@ function addObjectEntries(text, block, indent) {
 	const head = needsComma ? `${trimmed},${headRaw.slice(trimmed.length)}` : headRaw;
 	const open = head.endsWith('\n') ? head : `${head}\n`;
 	return `${open}${body}\n${tail}`;
+}
+
+/**
+ * Put one character into the pack's sort group.
+ *
+ * A general that is not listed in `characterSort` never shows up in the game's
+ * character list, even though it is in `lib.character`, so an install has to
+ * touch `sort.js` as well.
+ * @returns one step line per repaired file.
+ */
+function ensureSortEntry(dir, pack, characterId, characterName, backupDir) {
+	const file = join(dir, 'sort.js');
+	if (characterId === '' || !isFile(file)) return [];
+	const text = readFileSync(file, 'utf8');
+	if (text.includes(`"${characterId}"`) || text.includes(`'${characterId}'`)) return [];
+	const start = findExportedObject(text);
+	if (start === -1) return [];
+	const end = matchingBrace(text, start);
+	if (end === -1) return [];
+	const body = text.slice(start, end);
+	const groupKey = `${pack}_default`;
+	let next = '';
+	if (new RegExp(`\\b${groupKey}\\s*:\\s*\\[`).test(body)) {
+		next = text.replace(new RegExp(`(\\b${groupKey}\\s*:\\s*\\[)([^\\]]*)(\\])`), (whole, open, inner, close) => {
+			const items = inner.replace(/[\s,]+$/, '');
+			return `${open}${items === '' ? '' : `${items}, `}"${characterId}"${close}`;
+		});
+	} else if (/characterSort\s*=\s*\{/.test(text)) {
+		next = addObjectEntries(text, `\t${groupKey}: ["${characterId}"],`, entryIndent(text));
+	}
+	if (next === '' || next === text) return [];
+	// The group needs a display name, or the list shows the raw key.
+	if (!new RegExp(`\\b${groupKey}\\s*:`).test(text.slice(text.indexOf('characterSortTranslate')))) {
+		next = next.replace(/(const\s+characterSortTranslate\s*=\s*\{)/, `$1\n\t${groupKey}: ${JSON.stringify(characterName || pack)},`);
+	}
+	if (!balances(next) || !parsesAsModule(next)) return [];
+	if (backupDir !== '') {
+		mkdirSync(backupDir, { recursive: true });
+		writeFileSync(join(backupDir, 'sort.js'), text, 'utf8');
+	}
+	writeFileSync(file, next, 'utf8');
+	return [`已把 ${characterId} 加进 character/${pack}/sort.js 的 ${groupKey} 组`];
 }
 
 /** @returns the key an object-literal entry starts with, or '' when it has none. */
@@ -2811,9 +2890,10 @@ async function autoPinyin(ctx, route, name, signal) {
 	const effectiveRoute = () => (isRoute(settings.model) ? settings.model : resolveModel(ctx));
 
 	/** @returns the state payload shared by several endpoints. */
-	const statePayload = () => {
+	const statePayload = async () => {
 		const lib = library();
 		const route = effectiveRoute();
+		const budget = await outputBudget(ctx.get('llm'), route);
 		return {
 			ok: true,
 			workspace:
@@ -2831,7 +2911,7 @@ async function autoPinyin(ctx, route, name, signal) {
 							skillsTotal: Number(lib.source?.skillsTotal ?? lib.index?.length ?? 0),
 							categories: categoryDirectory(lib),
 						},
-			model: route === null ? null : { ...route, label: String(route.model) },
+			model: route === null ? null : { ...route, label: String(route.model), maxTokens: budget.tokens, maxTokensSource: budget.source },
 			usage: (() => {
 				const total = loadUsage(ctx.logger);
 				return { ...total, hitRate: cacheHitRate(total) };
@@ -3019,6 +3099,7 @@ async function autoPinyin(ctx, route, name, signal) {
 		const backupDir = appended.backupDir;
 		steps.push(...completeGeneratedPack(target, record, backupDir));
 		const characterId = String(record.ids?.character ?? record.form?.characterId ?? '');
+		steps.push(...ensureSortEntry(target, pack, characterId, `${String(record.form?.name ?? record.name ?? '')}组`, backupDir));
 		const jpeg = typeof options.portraitJpeg === 'string' && options.portraitJpeg !== '' ? options.portraitJpeg : null;
 		const portrait = join(record.__dir, 'portrait.png');
 		if (characterId !== '') {
@@ -3067,6 +3148,14 @@ async function autoPinyin(ctx, route, name, signal) {
 		const normalized = normalizeForm(source.form ?? {});
 		if (!normalized.ok) throw new ForgeError(`这条记录的表单不完整：${normalized.error}`);
 		const form = normalized.form;
+		// Optimization must not rename the general: keep the ids the record was
+		// created with, so an overwrite install replaces it instead of adding a
+		// second copy under a new id.
+		const knownSkillIds = (Array.isArray(source.ids?.skills) ? source.ids.skills : []).map(String).filter((id) => id !== '');
+		if (typeof source.ids?.character === 'string' && source.ids.character !== '') form.characterId = source.ids.character;
+		if (knownSkillIds.length >= form.skills.length) {
+			form.skills = form.skills.map((skill, index) => ({ ...skill, id: knownSkillIds[index] }));
+		}
 		const files = {};
 		for (const name of PACK_FILES) {
 			const file = join(source.__dir, name);
@@ -3116,6 +3205,30 @@ async function autoPinyin(ctx, route, name, signal) {
 				warnings.push(`${name} 这一轮没有改动，沿用上一版`);
 			}
 		}
+		// Skills the model did not rewrite must survive the round: splice the
+		// previous definition back, otherwise a mark holder like 「策」 disappears
+		// just because this round only touched the two visible skills.
+		let skillText = merged['skill.js'] ?? '';
+		const restored = [];
+		for (const skillId of knownSkillIds) {
+			if (extractTopLevelEntry(skillText, skillId) !== null) continue;
+			const block = extractTopLevelEntry(files['skill.js'] ?? '', skillId);
+			if (block === null) continue;
+			try {
+				skillText = addObjectEntries(skillText, asEntry(block), entryIndent(skillText));
+				restored.push(skillId);
+			} catch (error) {
+				warnings.push(`技能 ${skillId} 没能补回：${error?.message ?? error}`);
+			}
+		}
+		if (restored.length > 0) {
+			merged['skill.js'] = skillText;
+			warnings.push(`这一轮没写到的技能已从上一版补回：${restored.join('、')}`);
+		}
+		// The stored entry must attach every skill the record ships, or the mark
+		// holder stays defined-but-unattached and the marks never render.
+		const allSkillIds = [...new Set([...form.skills.map((skill) => skill.id), ...knownSkillIds])];
+		merged['character.js'] = attachSkills(merged['character.js'] ?? '', allSkillIds);
 		const reason = inspectFile('skill.js', merged['skill.js'], form);
 		if (reason !== null) throw new ForgeError(`优化结果没通过校验：${reason}`);
 		const id = newRecordId();
@@ -3149,7 +3262,13 @@ async function autoPinyin(ctx, route, name, signal) {
 			parentId: source.id,
 			rootId: String(source.rootId ?? source.id),
 			form,
-			ids: { pack: form.packName, character: form.characterId, skills: form.skills.map((skill) => skill.id) },
+			ids: {
+				pack: form.packName,
+				character: form.characterId,
+				// Hidden helpers the previous version shipped (mark holders and the
+				// like) stay in the list, so an overwrite install replaces them too.
+				skills: allSkillIds,
+			},
 			files: PACK_FILES.slice(),
 			analysis: {
 				categories: [...new Set(form.skills.flatMap((skill) => skill.categories))],
@@ -3198,7 +3317,7 @@ async function autoPinyin(ctx, route, name, signal) {
 		try {
 			if (action === 'state') {
 				if (method !== 'GET') return sendText(res, 405, 'method not allowed');
-				return sendJson(res, 200, statePayload());
+				return sendJson(res, 200, await statePayload());
 			}
 
 			if (action === 'workspace') {
@@ -3373,6 +3492,7 @@ async function autoPinyin(ctx, route, name, signal) {
 				const body = await readJsonBody(req);
 				const compress = body.compress === true;
 				const lib = library();
+				const budget = await outputBudget(ctx.get('llm'), effectiveRoute());
 				if (typeof body.id === 'string' && body.id !== '') {
 					const source = workspace === null ? null : findRecord(workspace, body.id, ctx.logger);
 					if (source === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
@@ -3384,7 +3504,11 @@ async function autoPinyin(ctx, route, name, signal) {
 						const file = join(source.__dir, name);
 						if (isFile(file)) files[name] = readFileSync(file, 'utf8');
 					}
-					return sendJson(res, 200, { ok: true, ...measurePrompt({ kind: 'optimize', form, source, files, hint: body.hint, compress, lib }) });
+					return sendJson(res, 200, {
+						ok: true,
+						...measurePrompt({ kind: 'optimize', form, source, files, hint: body.hint, compress, lib, maxTokens: budget.tokens }),
+						maxTokensSource: budget.source,
+					});
 				}
 				const raw = body.form !== null && typeof body.form === 'object' ? body.form : body;
 				const normalized = normalizeForm(raw ?? {});
@@ -3401,7 +3525,8 @@ async function autoPinyin(ctx, route, name, signal) {
 				}
 				return sendJson(res, 200, {
 					ok: true,
-					...measurePrompt({ kind: 'generate', form, files: synthesizeFiles(form).files, compress, lib, matches: unique.slice(0, 8) }),
+					...measurePrompt({ kind: 'generate', form, files: synthesizeFiles(form).files, compress, lib, matches: unique.slice(0, 8), maxTokens: budget.tokens }),
+					maxTokensSource: budget.source,
 				});
 			}
 
@@ -3618,8 +3743,7 @@ async function autoPinyin(ctx, route, name, signal) {
 	);
 
 	registerTools(ctx, {
-		state: () => statePayload(),
-		match: (description, categories, limit) => matchSkills(library(), description, categories, settings.nonameRoot, limit),
+		state: () => statePayload(),		match: (description, categories, limit) => matchSkills(library(), description, categories, settings.nonameRoot, limit),
 		library: () => library(),
 		generate: runGenerate,
 		optimize: optimizeRecord,
@@ -3681,7 +3805,7 @@ function registerTools(ctx, handle) {
 		parameters: { type: 'object', properties: {}, additionalProperties: false },
 		output: textOutput(),
 		async execute() {
-			const state = handle.state();
+			const state = await handle.state();
 			const lines = [
 				`插件：v${pluginVersion()}`,
 				`工作区：${state.workspace.ready ? state.workspace.path : '未选择（面板里先选工作区）'}`,
@@ -3689,6 +3813,7 @@ function registerTools(ctx, handle) {
 				`无名杀源码：${state.nonameRoot}（${state.nonameFound ? '可用' : '未找到'}）`,
 				`参考库：${state.library.skillsTotal} 个技能，${state.library.categories.length} 类`,
 				`模型：${state.model === null ? '无（生成会走内置模板）' : `${state.model.provider}/${state.model.model}`}`,
+				`输出上限：${state.model === null ? '—' : `${state.model.maxTokens} tokens（${state.model.maxTokensSource === 'model' ? '模型声明的最大输出' : state.model.maxTokensSource === 'env' ? 'DSH_NONAME_MAX_TOKENS' : '插件默认'}）`}`,
 				'',
 				'记录列表：',
 				...state.records.slice(0, 40).map(
@@ -3885,7 +4010,7 @@ function registerTools(ctx, handle) {
 		async execute(args) {
 			const input = args !== null && typeof args === 'object' ? args : {};
 			if (input.action === 'list') {
-				const state = handle.state();
+				const state = await handle.state();
 				if (!state.workspace.ready) return '还没有选择工作区。';
 				if (state.records.length === 0) return '工作区里还没有记录。';
 				return state.records
@@ -4002,4 +4127,5 @@ export const __internal = {
 	packKeyIssues,
 	returnedPackKeys,
 	completeGeneratedPack,
+	ensureSortEntry,
 };

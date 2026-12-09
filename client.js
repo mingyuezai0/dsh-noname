@@ -219,6 +219,7 @@ window.__ModuleLoader__.load({
 			autoInstall: '生成后自动安装到无名杀',
 			autoInstallHint: '生成成功后写进上面识别到的无名杀目录。',
 			ctxSize: '上下文 ≈ {tokens} tokens',
+			ctxSizeWithMax: '上下文 ≈ {tokens} / 输出上限 {max} tokens',
 			ctxCompress: '压缩上下文',
 			ctxCompressHint: '压缩会去掉参考示例与代码注释、只要求模型输出改动过的文件，用来避免「输出被截断（达到输出上限）」。',
 			autoInstallNeedRoot: '先选择无名杀目录，才能自动安装。',
@@ -469,6 +470,7 @@ window.__ModuleLoader__.load({
 			autoInstall: 'Install into Noname after generating',
 			autoInstallHint: 'Writes into the Noname folder detected above once generation succeeds.',
 			ctxSize: 'Context ≈ {tokens} tokens',
+			ctxSizeWithMax: 'Context ≈ {tokens} / output limit {max} tokens',
 			ctxCompress: 'Compress context',
 			ctxCompressHint: 'Compression drops the reference examples and code comments and asks only for the files that changed, which avoids "output truncated (hit the output limit)".',
 			autoInstallNeedRoot: 'Pick the Noname folder first to enable auto install.',
@@ -2239,7 +2241,13 @@ window.__ModuleLoader__.load({
 					autoInstallReady ? null : span('nn-fieldHint', null, t('autoInstallNeedRoot')),
 					props.ctxSize === null || props.ctxSize === undefined
 						? null
-						: span('nn-fieldHint', { title: t('ctxCompressHint') }, t('ctxSize', { tokens: asNumber(props.ctxSize.tokens, 0) })),
+						: span(
+								'nn-fieldHint',
+								{ title: t('ctxCompressHint') },
+								asNumber(asMap(props.ctxSize).maxTokens, 0) > 0
+									? t('ctxSizeWithMax', { tokens: asNumber(props.ctxSize.tokens, 0), max: asNumber(props.ctxSize.maxTokens, 0) })
+									: t('ctxSize', { tokens: asNumber(props.ctxSize.tokens, 0) }),
+							),
 					btn(
 						'nn-btn nn-btnToggle',
 						{
@@ -2368,7 +2376,9 @@ window.__ModuleLoader__.load({
 						'nn-fieldHint',
 						null,
 						asNumber(asMap(ctx).tokens, 0) > 0
-							? t('ctxSize', { tokens: asNumber(asMap(ctx).tokens, 0) })
+							? asNumber(asMap(ctx).maxTokens, 0) > 0
+								? t('ctxSizeWithMax', { tokens: asNumber(asMap(ctx).tokens, 0), max: asNumber(asMap(ctx).maxTokens, 0) })
+								: t('ctxSize', { tokens: asNumber(asMap(ctx).tokens, 0) })
 							: t('ctxCompressHint'),
 					),
 				),
