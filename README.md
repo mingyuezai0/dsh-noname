@@ -13,9 +13,16 @@
 
 ## 安装
 
+**从源码目录（推荐）**
+
 ```
-Plugins → Add plugin → 选择本目录（dsh-noname）
+git clone https://github.com/mingyuezai0/dsh-noname.git
+Plugins → Add plugin → 选择 dsh-noname 目录
 ```
+
+**从 release 包**
+
+到 [Releases](https://github.com/mingyuezai0/dsh-noname/releases) 下载 `dsh-noname-1.1.0.tgz`，解压后把其中的 `package/` 目录当作插件目录安装（或把它作为 `file:` 依赖加进 profile）。
 
 安装后在左侧栏出现入口；首次打开必须选一个工作区文件夹（插件会在里面建三个子文件夹）。
 
