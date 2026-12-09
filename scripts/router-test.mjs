@@ -24,7 +24,7 @@ writeFileSync(
 	'utf8',
 );
 
-const { apply } = await import('../index.js');
+const { apply, __internal } = await import('../index.js');
 
 let failures = 0;
 /** @returns nothing; records a pass or fail line. */
@@ -320,6 +320,60 @@ try {
 		'累计用量的结构可用',
 		usageState !== null && typeof usageState?.calls === 'number' && typeof usageState?.hitRate === 'number',
 		JSON.stringify(usageState),
+	);
+	// Nested project layout: <sandbox>/proj/noname must be found from <sandbox>/proj/work.
+	mkdirSync(join(sandbox, 'proj', 'noname', 'apps', 'core', 'game'), { recursive: true });
+	writeFileSync(join(sandbox, 'proj', 'noname', 'apps', 'core', 'game', 'package.js'), 'window.noname_package = {};\n', 'utf8');
+	mkdirSync(join(sandbox, 'proj', 'work'), { recursive: true });
+	const nested = await call('detect', { method: 'POST', body: { path: join(sandbox, 'proj', 'work') } });
+	check(
+		'能识别 <项目>/noname 这种嵌套布局',
+		nested.json?.found === resolve(join(sandbox, 'proj', 'noname')),
+		JSON.stringify(nested.json?.matches),
+	);
+	// Put the real target back for the remaining assertions.
+	await call('settings', { method: 'POST', body: { nonameRoot } });
+
+	console.log('8.6) 列包与追加到已有包（DIY）');
+	const diyDir = join(nonameRoot, 'apps', 'core', 'character', 'diy');
+	mkdirSync(diyDir, { recursive: true });
+	writeFileSync(join(diyDir, 'character.js'), 'const characters = {};\n\nexport default characters;\n', 'utf8');
+	writeFileSync(
+		join(diyDir, 'skill.js'),
+		'const skills = {\n\told_skill: {\n\t\tenable: "phaseUse",\n\t\tasync content(event, trigger, player) {\n\t\t\tawait player.draw();\n\t\t},\n\t},\n};\n\nexport default skills;\n',
+		'utf8',
+	);
+	writeFileSync(join(diyDir, 'translate.js'), 'const translates = {\n\told_skill: "旧",\n};\n\nexport default translates;\n', 'utf8');
+	writeFileSync(join(diyDir, 'pinyin.js'), 'const pinyins = {};\n\nexport default pinyins;\n', 'utf8');
+	const packList = await call('packs');
+	check('能列出源码里的包', (packList.json?.packs ?? []).some((pack) => pack.id === 'diy'), JSON.stringify(packList.json?.packs));
+	check('默认建议 DIY', packList.json?.suggested === 'diy', String(packList.json?.suggested));
+	const diyForm = {
+		name: '装包甲',
+		pinyin: ['zhuang', 'bao', 'jia'],
+		sex: 'male',
+		group: 'qun',
+		hp: 4,
+		packName: 'diy',
+		autoInstall: true,
+		skills: [{ name: '装技', description: '出牌阶段限一次，你可以摸一张牌。', categories: ['active'] }],
+	};
+	const diyStarted = await call('generate', { method: 'POST', body: { form: diyForm } });
+	const diyJob = await waitJob(diyStarted.json?.job?.id ?? '');
+	const installedInfo = diyJob?.result?.installed ?? null;
+	check('生成后追加进 DIY 包', diyJob?.status === 'done' && installedInfo?.mode === 'append', JSON.stringify(installedInfo).slice(0, 240));
+	const diyCharacter = readFileSync(join(diyDir, 'character.js'), 'utf8');
+	const diySkill = readFileSync(join(diyDir, 'skill.js'), 'utf8');
+	const diyTranslate = readFileSync(join(diyDir, 'translate.js'), 'utf8');
+	check('角色被写进 character.js', diyCharacter.includes('diy_zhuangbaojia'), diyCharacter.slice(0, 120));
+	check('技能被写进 skill.js', diySkill.includes('diy_skill1') && diySkill.includes('old_skill'), diySkill.slice(0, 120));
+	check('文案被写进 translate.js', diyTranslate.includes('diy_skill1_info') && diyTranslate.includes('old_skill'));
+	check('改动前的文件有备份', typeof installedInfo?.backupDir === 'string' && existsSync(join(installedInfo.backupDir, 'character.js')), String(installedInfo?.backupDir));
+	check('追加后括号仍然配对', __internal.balances(diyCharacter) && __internal.balances(diySkill) && __internal.balances(diyTranslate));
+	check(
+		'追加后的文件仍然能编译（逗号没漏）',
+		__internal.parsesAsModule(diyCharacter) && __internal.parsesAsModule(diySkill) && __internal.parsesAsModule(diyTranslate),
+		JSON.stringify({ character: __internal.parsesAsModule(diyCharacter), skill: __internal.parsesAsModule(diySkill) }),
 	);
 
 	console.log('9) 删除');

@@ -19,7 +19,21 @@ import { __internal } from '../index.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
-const NONAME = process.env.NONAME_ROOT ?? 'D:/deepseek project/无名杀/noname';
+/** The first checkout that actually has a standard pack wins. */
+const NONAME_CANDIDATES = [
+	process.env.NONAME_ROOT,
+	'D:/deepseek project/无名杀/明月杀/noname',
+	'D:/deepseek project/无名杀/原版无名杀/noname',
+	'D:/deepseek project/无名杀/noname',
+].filter((path) => typeof path === 'string' && path !== '');
+const NONAME =
+	NONAME_CANDIDATES.find((path) => {
+		try {
+			return readFileSync(join(path, 'apps/core/character/standard/skill.js'), 'utf8').length > 0;
+		} catch {
+			return false;
+		}
+	}) ?? NONAME_CANDIDATES[0];
 
 let failures = 0;
 
@@ -164,6 +178,118 @@ console.log('7) 立绘 data URL');
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const portrait = __internal.parseDataUrl(png);
 check('解析出 1x1 PNG', __internal.pngSize(portrait.buffer)?.width === 1, JSON.stringify(__internal.pngSize(portrait.buffer)));
+
+console.log('8) 模型回复的容错解析');
+const packed = {
+	'character.js': 'export default { x: { sex: "male" } };\n',
+	'skill.js': `export default {\n\tx: {\n\t\tenable: "phaseUse",\n\t\tasync content(event, trigger, player) {\n\t\t\tawait player.draw();\n\t\t},\n\t},\n};\n`,
+	'translate.js': 'export default { x: "测试" };\n',
+	'index.js': 'import { game } from "noname";\nexport default {};\n',
+	'pinyin.js': 'export default { 测试: ["ce", "shi"] };\n',
+};
+// (a) raw newlines inside a JSON string: legal-looking but invalid JSON.
+const broken = `{"files":{"skill.js":"export default {\n\tx: 1\n}","translate.js":"export default {};"},"notes":["a"]}`;
+const repaired = __internal.parseModelReply(broken);
+check('能修复字符串里的裸换行', repaired.value !== null && typeof repaired.value.files['skill.js'] === 'string', JSON.stringify(repaired.mode));
+// (b) a reply that ignores the JSON instruction and uses fenced code blocks.
+const fencedReply = Object.entries(packed)
+	.map(([name, body]) => `### ${name}\n\`\`\`js\n${body}\`\`\``)
+	.join('\n\n');
+const fencedParsed = __internal.parseModelReply(fencedReply);
+check('能识别分文件的代码块回复', fencedParsed.mode === 'fenced-files' && Object.keys(fencedParsed.value.files).length === 5, JSON.stringify(fencedParsed.mode));
+// (c) a JSON object inside prose.
+const prose = `好的，下面是结果：\n{"files":{"skill.js":"export default {};"}}\n以上。`;
+const proseParsed = __internal.parseModelReply(prose);
+check('能从正文里取出 JSON', proseParsed.value !== null && proseParsed.value.files !== undefined, JSON.stringify(proseParsed.mode));
+// (d) the validator must name what was wrong instead of failing silently.
+const brokenSkill = __internal.acceptModelFiles({ files: { ...packed, 'skill.js': 'export default {};' } }, built.form);
+check('skill.js 缺技能时报出具体原因', brokenSkill.fatal !== null && brokenSkill.fatal.includes('skill.js'), String(brokenSkill.fatal));
+const skillBody = `export default {\n${built.form.skills
+	.map(
+		(skill) =>
+			`\t${skill.id}: {\n\t\tenable: "phaseUse",\n\t\tasync content(event, trigger, player) {\n\t\t\tawait player.draw();\n\t\t},\n\t},`,
+	)
+	.join('\n')}\n};\n`;
+const complete = {
+	...packed,
+	'character.js': `export default { ${built.form.characterId}: { sex: "male", skills: [${built.form.skills.map((skill) => `"${skill.id}"`).join(', ')}] } };\n`,
+	'skill.js': skillBody,
+	'translate.js': `export default { ${built.form.skills.map((skill) => `${skill.id}_info: "描述"`).join(', ')} };\n`,
+};
+const goodReply = __internal.acceptModelFiles({ files: complete, notes: ['ok'] }, built.form);
+check('合规回复被接受', goodReply.fatal === null, String(goodReply.fatal));
+
+console.log('9) 模型异常回复的处理');
+const homeBefore = process.env.DSH_HOME;
+const fakeHome = mkdtempSync(join(tmpdir(), 'dsh-noname-home-'));
+process.env.DSH_HOME = fakeHome;
+/** @returns a fake llm service that replays the given chunks. */
+const makeLlm = (chunks) => ({
+	stream: async function* () {
+		for (const chunk of chunks) yield chunk;
+	},
+});
+try {
+	const emptyCtx = { get: (key) => (key === 'llm' ? makeLlm([{ type: 'finish', reason: { kind: 'stop' } }]) : undefined), logger: { warn() {} } };
+	const emptyOut = await __internal.generateFiles(emptyCtx, built.form, [], [], undefined, { provider: 'p', model: 'm' });
+	check(
+		'空回复走模板兜底并说明原因',
+		emptyOut.generator === 'template' && emptyOut.warnings.some((line) => line.includes('空回复')),
+		JSON.stringify(emptyOut.warnings.slice(-1)),
+	);
+	const truncCtx = {
+		get: (key) =>
+			key === 'llm' ? makeLlm([{ type: 'text-delta', text: '{"files":{' }, { type: 'finish', reason: { kind: 'max-tokens' } }]) : undefined,
+		logger: { warn() {} },
+	};
+	const truncOut = await __internal.generateFiles(truncCtx, built.form, [], [], undefined, { provider: 'p', model: 'm' });
+	check(
+		'截断的回复被识别',
+		truncOut.generator === 'template' && truncOut.warnings.some((line) => line.includes('被截断')),
+		JSON.stringify(truncOut.warnings.slice(-1)),
+	);
+	let calls = 0;
+	const retryLlm = {
+		stream: async function* () {
+			calls += 1;
+			if (calls === 1) {
+				yield { type: 'finish', reason: { kind: 'stop' } };
+				return;
+			}
+			yield { type: 'text-delta', text: JSON.stringify({ files: complete, notes: [], warnings: [] }) };
+			yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 20 } };
+			yield { type: 'finish', reason: { kind: 'stop' } };
+		},
+	};
+	const retryCtx = { get: (key) => (key === 'llm' ? retryLlm : undefined), logger: { warn() {} } };
+	const retryOut = await __internal.generateFiles(retryCtx, built.form, [], [], undefined, { provider: 'p', model: 'm' });
+	check('第一次空回复后重试成功', retryOut.generator === 'ai' && calls === 2, `calls=${calls}`);
+} finally {
+	if (homeBefore === undefined) delete process.env.DSH_HOME;
+	else process.env.DSH_HOME = homeBefore;
+	rmSync(fakeHome, { recursive: true, force: true });
+}
+
+console.log('10) 源码目录探测（嵌套布局）');
+const scanRoot = mkdtempSync(join(tmpdir(), 'dsh-noname-detect-'));
+try {
+	const fakeCheckout = join(scanRoot, '某项目', 'noname');
+	mkdirSync(join(fakeCheckout, 'apps', 'core', 'game'), { recursive: true });
+	writeFileSync(join(fakeCheckout, 'apps', 'core', 'game', 'package.js'), 'window.noname_package = {};\n', 'utf8');
+	mkdirSync(join(scanRoot, '某项目', 'work'), { recursive: true });
+	const detected = __internal.detectNoname(join(scanRoot, '某项目', 'work'));
+	check('找到 <项目>/noname', detected.path === fakeCheckout, detected.path);
+	const emptyRoot = mkdtempSync(join(tmpdir(), 'dsh-noname-empty-'));
+	try {
+		mkdirSync(join(emptyRoot, '空目录'), { recursive: true });
+		const none = __internal.detectNoname(join(emptyRoot, '空目录'));
+		check('找不到时返回空', none.path === '', none.path);
+	} finally {
+		rmSync(emptyRoot, { recursive: true, force: true });
+	}
+} finally {
+	rmSync(scanRoot, { recursive: true, force: true });
+}
 
 console.log('');
 if (failures > 0) {

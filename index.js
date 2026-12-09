@@ -404,7 +404,7 @@ function codeFromSource(nonameRoot, pack, skillId) {
  * @returns the block text, or null when the key is not present.
  */
 function extractTopLevelEntry(text, key) {
-	const needle = new RegExp(`^\\t${key.replace(/[$]/g, '\\$')}\\s*:\\s*\\{`, 'm');
+	const needle = new RegExp(`^[ \\t]+${key.replace(/[$.]/g, '\\$&')}\\s*:\\s*\\{`, 'm');
 	const match = needle.exec(text);
 	if (match === null) return null;
 	const start = match.index;
@@ -640,6 +640,7 @@ function normalizeForm(raw) {
 		prefix: String(input.prefix ?? '').trim(),
 		names: String(input.names ?? '').trim(),
 		pinyin,
+		pinyinAuto: input.pinyinAuto === true,
 		sex,
 		sexCustom,
 		group: ['wei', 'shu', 'wu', 'qun', 'jin', 'shen', 'key'].includes(input.group)
@@ -968,6 +969,7 @@ function synthesizeFiles(form) {
 	];
 	const pinyinLines = ['const pinyins = {', `\t"${form.name}": [${form.pinyin.map((part) => `"${part}"`).join(', ')}],`, '};', '', 'export default pinyins;'];
 	if (form.pinyin.length === 0) warnings.push('未填写拼音，pinyin.js 只做了占位，多音字读音需要手动补。');
+	if (form.pinyinAuto && form.pinyin.length > 0) notes.push(`拼音由 AI 自动补全：${form.pinyin.join(' ')}（如需纠正可在表单里手填）`);
 	return {
 		files: {
 			'character.js': normalizeFile(characterLines.join('\n')),
@@ -1024,8 +1026,8 @@ const CONVENTIONS = `无名杀（Noname / 三国杀开源引擎）自制武将�
 9. 只使用这些已在引擎源码出现的 API：player.draw / player.recover / player.damage / player.loseHp / player.gain / player.modedDiscard(cards) / player.chooseToDiscard / player.chooseBool / player.chooseTarget / player.choosePlayerCard / player.judge / player.useCard / player.awakenSkill / player.markSkill / player.changeZhuanhuanji / player.getCards("h") / player.countCards / player.isDamaged / game.hasPlayer / game.log / get.prompt / get.prompt2 / get.value / get.attitude / get.recoverEffect / get.player。不要杜撰方法名。
 10. files 必须**五项齐全**：character.js、skill.js、translate.js、index.js、pinyin.js。index.js 与 pinyin.js 最容易被漏掉，务必给出。pinyin.js 的键是武将中文名，值是拼音数组。`;
 
-/** @returns the prompt asking the model for one pack. */
-function buildPrompt(form, matches, snippets) {
+/** @returns the prompt asking the model for one pack; `compact` drops ceremony. */
+function buildPrompt(form, matches, snippets, compact = false) {
 	const exampleBlocks = [];
 	const seen = new Set();
 	for (const item of matches) {
@@ -1047,7 +1049,9 @@ function buildPrompt(form, matches, snippets) {
 - 角色 id（固定）：\`${form.characterId}\`
 - 包名（固定）：\`${form.packName}\`
 - 性别：${form.sex}；势力：${form.group}；体力：${form.hp}${form.maxHp === form.hp ? '' : `，体力上限：${form.maxHp}`}；护甲：${form.hujia}
-- 主公技载体：${form.isZhugong ? '是' : '否'}
+- 主公技：${
+		form.skills.find((skill) => skill.categories.includes('zhu'))?.name ?? '无（不要给任何技能加 zhuSkill）'
+	}
 
 ## 技能
 ${skillList}
@@ -1071,7 +1075,17 @@ ${core.join('\n\n')}
   "notes": ["技能1 判为锁定触发技，模仿了 xxx 的 damageEnd 结构", "..."],
   "warnings": ["不确定的地方"]
 }
-每个文件都是可直接落盘的 ESM 源码：character.js 用 default export 角色表；skill.js 用 default export 技能表；translate.js 用 default export 文案表；pinyin.js 用 default export 拼音表；index.js 用 game.import 注册。技能 id 必须严格使用上面给定的 id。`;
+每个文件都是可直接落盘的 ESM 源码：character.js 用 default export 角色表；skill.js 用 default export 技能表；translate.js 用 default export 文案表；pinyin.js 用 default export 拼音表；index.js 用 game.import 注册。技能 id 必须严格使用上面给定的 id。${
+		compact ? '\n\n（上一次回复被截断或为空：这次只要一个 JSON 对象，不要解释、不要复述题目、不要在文件里写长注释。）' : ''
+	}`;
+}
+
+/** @returns a short, human-readable reason for one failed attempt. */
+function attemptDescription(error) {
+	const code = String(error?.code ?? '');
+	if (code === 'MAX_TOKENS') return '输出被截断';
+	if (code === 'EMPTY') return '空回复';
+	return String(error?.message ?? '未知原因');
 }
 
 /** The conventions an optimization pass must not break. */
@@ -1148,6 +1162,7 @@ async function streamOnce(llm, route, { system, user, signal }) {
 	let text = '';
 	let failure = null;
 	let usage = null;
+	let finishKind = '';
 	const stream = llm.stream({
 		provider: route.provider,
 		model: route.model,
@@ -1166,8 +1181,11 @@ async function streamOnce(llm, route, { system, user, signal }) {
 			usage = chunk.usage ?? null;
 			continue;
 		}
-		if (chunk.type === 'finish' && (chunk.reason?.kind === 'error' || chunk.reason?.kind === 'aborted')) {
-			failure = chunk.reason.failure ?? { message: '模型调用失败', code: 'UNKNOWN' };
+		if (chunk.type === 'finish') {
+			finishKind = String(chunk.reason?.kind ?? '');
+			if (finishKind === 'error' || finishKind === 'aborted') {
+				failure = chunk.reason.failure ?? { message: '模型调用失败', code: 'UNKNOWN' };
+			}
 		}
 	}
 	if (failure !== null) {
@@ -1176,32 +1194,42 @@ async function streamOnce(llm, route, { system, user, signal }) {
 		error.fatal = FATAL_CODES.has(error.code);
 		throw error;
 	}
-	if (text.trim() === '') throw new ForgeError('模型返回了空内容');
+	if (finishKind === 'max-tokens') {
+		// The reply was cut off mid-JSON: retrying with the same prompt only
+		// wastes another call, so the caller shrinks it first.
+		const error = new ForgeError('模型输出被截断（达到输出上限）');
+		error.code = 'MAX_TOKENS';
+		error.retryShrink = true;
+		throw error;
+	}
+	if (text.trim() === '') {
+		const error = new ForgeError('模型返回了空内容');
+		error.code = 'EMPTY';
+		error.retryShrink = true;
+		throw error;
+	}
 	return { text, usage };
 }
 
 /** @returns the first JSON object in a model reply, or null. */
-function extractJson(text) {
-	// A fenced block is the shape models reach for first, so trust it when present.
-	const fence = /```(?:json)?\s*\n([\s\S]*?)```/i.exec(text);
-	if (fence !== null) {
-		const inner = fence[1].trim();
-		if (inner.startsWith('{')) {
-			try {
-				const value = JSON.parse(inner);
-				if (value !== null && typeof value === 'object') return value;
-			} catch {
-				// Fall through to the balanced-object scan below.
-			}
-		}
+/** @returns the parsed object, or null. */
+function tryJson(text) {
+	try {
+		const value = JSON.parse(text);
+		return value !== null && typeof value === 'object' ? value : null;
+	} catch {
+		return null;
 	}
+}
+
+/** @returns the first balanced `{...}` block in the text, or ''. */
+function firstJsonObject(text) {
 	const start = text.indexOf('{');
-	if (start === -1) return null;
+	if (start === -1) return '';
 	let depth = 0;
 	let mode = 'code';
 	for (let index = start; index < text.length; index += 1) {
 		const char = text[index];
-		const next = text[index + 1];
 		if (mode === 'code') {
 			if (char === '"') {
 				mode = 'string';
@@ -1210,14 +1238,7 @@ function extractJson(text) {
 			if (char === '{') depth += 1;
 			else if (char === '}') {
 				depth -= 1;
-				if (depth === 0) {
-					try {
-						const value = JSON.parse(text.slice(start, index + 1));
-						return value !== null && typeof value === 'object' ? value : null;
-					} catch {
-						return null;
-					}
-				}
+				if (depth === 0) return text.slice(start, index + 1);
 			}
 			continue;
 		}
@@ -1227,7 +1248,93 @@ function extractJson(text) {
 		}
 		if (char === '"') mode = 'code';
 	}
-	return null;
+	return '';
+}
+
+/**
+ * Repair the two kinds of damage models cause most: raw newlines/tabs inside
+ * string literals and trailing commas. Both are legal-looking but break JSON.
+ */
+function repairJson(text) {
+	let out = '';
+	let inString = false;
+	for (let index = 0; index < text.length; index += 1) {
+		const char = text[index];
+		if (inString) {
+			if (char === '\\') {
+				out += char + (text[index + 1] ?? '');
+				index += 1;
+				continue;
+			}
+			if (char === '"') {
+				inString = false;
+				out += char;
+				continue;
+			}
+			if (char === '\n') {
+				out += '\\n';
+				continue;
+			}
+			if (char === '\r') continue;
+			if (char === '\t') {
+				out += '\\t';
+				continue;
+			}
+			out += char;
+			continue;
+		}
+		if (char === '"') inString = true;
+		out += char;
+	}
+	return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+/** @returns the five pack files when the reply used fenced blocks instead of JSON. */
+function fencedFiles(text) {
+	const files = {};
+	for (const name of PACK_FILES) {
+		const pattern = new RegExp(`(?:^|\\n)[^\\n]*${name.replace('.', '\\.')}[^\\n]*\\n\`\`\`[a-zA-Z]*\\n([\\s\\S]*?)\`\`\``);
+		const match = pattern.exec(text);
+		if (match !== null && match[1].trim() !== '') files[name] = match[1];
+	}
+	return files;
+}
+
+/**
+ * Read one model reply however it came back.
+ * @returns `{ value, mode }`; `mode` is `json`, `fence`, `fenced-files` or null.
+ */
+function parseModelReply(text) {
+	const raw = String(text ?? '');
+	const fenced = /```(?:json)?\s*\n([\s\S]*?)```/i.exec(raw);
+	if (fenced !== null) {
+		const inner = fenced[1].trim();
+		const value = tryJson(inner) ?? tryJson(repairJson(inner));
+		if (value !== null) return { value, mode: 'fence' };
+	}
+	const block = firstJsonObject(raw);
+	if (block !== '') {
+		const value = tryJson(block) ?? tryJson(repairJson(block));
+		if (value !== null) return { value, mode: 'json' };
+	}
+	const files = fencedFiles(raw);
+	if (Object.keys(files).length > 0) return { value: { files, notes: [], warnings: [] }, mode: 'fenced-files' };
+	return { value: null, mode: null };
+}
+
+/** @returns the first JSON object in a model reply, or null. */
+const extractJson = (text) => parseModelReply(text).value;
+
+/** Keep the last unusable reply around so a failure can be diagnosed later. */
+function saveRejectedReply(text) {
+	try {
+		const file = join(dataDir(), 'last-reply.txt');
+		const body = `# ${new Date().toISOString()}\n# ${String(text?.length ?? 0)} chars\n\n${String(text ?? '').slice(0, 400000)}\n`;
+		writeFileSync(file, body, 'utf8');
+		return file;
+	} catch {
+		return '';
+	}
 }
 
 /** @returns true when the braces, brackets and parens of one source balance. */
@@ -1320,13 +1427,17 @@ function smellWarnings(text) {
 	if (/\bevent\.cards\b/.test(text) && !/chooseToUse|chooseToRespond|chooseButton|selectCard|selectTarget|filterCard|position:\s*['"](he|h|e)['"]|cards:\s*\[/.test(text)) {
 		out.push('技能用了 event.cards，但没有对应的选牌声明，运行时可能是空数组。');
 	}
+	if (/\bnames:\s*\[/.test(text)) {
+		out.push('角色表里 names 写成了数组，引擎要的是「姓|名」这样的字符串，姓氏类技能会取不到字。');
+	}
 	return out;
 }
 
 /**
  * Add the sort-group line the character list needs when a model omitted it.
  * @returns the patched text and whether a line was added.
- */function ensureGroupLine(text, form) {
+ */
+function ensureGroupLine(text, form) {
 	if (text.includes(`${form.packName}_default`)) return { text, added: false };
 	const close = text.lastIndexOf('}');
 	if (close === -1) return { text, added: false };
@@ -1334,28 +1445,49 @@ function smellWarnings(text) {
 	return { text: `${text.slice(0, close)}${line}${text.slice(close)}`, added: true };
 }
 
-/** @returns generated files, or null when the model output is unusable. */
-function acceptModelFiles(value, form) {	if (value === null || typeof value !== 'object') return null;
+/**
+ * Keep the usable files of one model reply and explain what was dropped.
+ * @returns `{ files, notes, warnings, rejected, fatal }`; `fatal` is null on success.
+ */
+function acceptModelFiles(value, form) {
+	const rejected = [];
+	if (value === null || typeof value !== 'object') {
+		return { files: {}, notes: [], warnings: [], rejected: [{ name: 'reply', reason: '不是可解析的 JSON' }], fatal: '回复不是可解析的 JSON' };
+	}
 	const files = value.files;
-	if (files === null || typeof files !== 'object') return null;
+	if (files === null || typeof files !== 'object') {
+		return { files: {}, notes: [], warnings: [], rejected: [{ name: 'files', reason: '缺少 files 字段' }], fatal: '缺少 files 字段' };
+	}
 	const accepted = {};
 	for (const name of PACK_FILES) {
 		const text = files[name];
-		if (typeof text !== 'string') continue;
-		if (inspectFile(name, text, form) !== null) continue;
+		if (typeof text !== 'string' || text.trim() === '') {
+			rejected.push({ name, reason: '没有给出' });
+			continue;
+		}
+		const reason = inspectFile(name, text, form);
+		if (reason !== null) {
+			rejected.push({ name, reason });
+			continue;
+		}
 		accepted[name] = normalizeFile(text);
 	}
-	if (accepted['skill.js'] === undefined) return null;
 	const warnings = [];
 	if (accepted['translate.js'] !== undefined) {
 		const patched = ensureGroupLine(accepted['translate.js'], form);
 		accepted['translate.js'] = patched.text;
 		if (patched.added) warnings.push('translate.js 缺少分组名，已补上。');
 	}
+	if (accepted['skill.js'] === undefined) {
+		const why = (rejected.find((item) => item.name === 'skill.js') ?? {}).reason ?? 'skill.js 缺失';
+		return { files: accepted, notes: [], warnings, rejected, fatal: `skill.js 不可用：${why}` };
+	}
 	return {
 		files: accepted,
 		notes: Array.isArray(value.notes) ? value.notes.map((note) => String(note)).slice(0, 20) : [],
 		warnings: [...(Array.isArray(value.warnings) ? value.warnings.map((note) => String(note)).slice(0, 20) : []), ...warnings],
+		rejected,
+		fatal: null,
 	};
 }
 
@@ -1376,23 +1508,35 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 		return { ...template, generator: 'template', usage: null, warnings: [...template.warnings, '当前没有可用的默认模型，已用内置模板生成。'] };
 	}
 	const system = optimizing ? override.system : CONVENTIONS;
-	const user = optimizing ? override.user : buildPrompt(form, matches, snippets);
 	let lastError = null;
+	const reasons = [];
+	let lastReply = '';
+	// A truncated or empty reply means the prompt was too heavy for this route;
+	// the retry sends fewer examples and asks for bare JSON.
+	let compact = false;
 	for (let attempt = 0; attempt < CALL_ATTEMPTS; attempt += 1) {
+		const user = optimizing
+			? compact
+				? `${override.user}\n\n再次强调：只输出一个 JSON 对象，不要解释、不要思考过程，五个文件都要给全。`
+				: override.user
+			: buildPrompt(form, compact ? matches.slice(0, 2) : matches, compact ? snippets.slice(0, 3) : snippets, compact);
 		try {
 			const reply = await streamOnce(llm, route, { system, user, signal });
-			const parsed = extractJson(reply.text);
-			const accepted = acceptModelFiles(parsed, form);
-			if (accepted === null) {
-				lastError = new ForgeError('模型输出无法通过校验');
+			lastReply = reply.text;
+			const parsed = parseModelReply(reply.text);
+			const accepted = acceptModelFiles(parsed.value, form);
+			if (accepted.fatal !== null) {
+				const detail = accepted.rejected.map((item) => `${item.name}:${item.reason}`).join('；');
+				reasons.push(`解析方式 ${parsed.mode ?? '无'}，${accepted.fatal}${detail === '' ? '' : `（${detail}）`}`);
+				lastError = new ForgeError(`模型输出无法通过校验（${accepted.fatal}）`);
 				continue;
 			}
 			const merged = {};
 			for (const name of PACK_FILES) merged[name] = accepted.files[name] ?? template.files[name];
 			const smells = smellWarnings(merged['skill.js'] ?? '');
 			const warnings = [...accepted.warnings, ...template.warnings, ...smells];
-			for (const name of PACK_FILES) {
-				if (accepted.files[name] === undefined) warnings.push(`模型没有给出可用的 ${name}，已用模板补齐。`);
+			for (const item of accepted.rejected) {
+				warnings.push(`模型给出的 ${item.name} 不可用（${item.reason}），已用模板补齐。`);
 			}
 			return {
 				files: merged,
@@ -1403,16 +1547,26 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 			};
 		} catch (error) {
 			lastError = error;
+			if (error?.retryShrink === true) compact = true;
 			if (error?.fatal === true) break;
+			reasons.push(attemptDescription(error));
 			await delay(1200 * (attempt + 1));
 		}
 	}
+	const detail = reasons.length === 0 ? '' : `：${reasons.slice(-3).join('；')}`;
+	const dump = lastReply === '' ? '' : saveRejectedReply(lastReply);
+	ctx.logger?.warn('dsh-noname: model output rejected%s%s', detail, dump === '' ? '' : ` (saved to ${dump})`);
 	if (optimizing) throw new ForgeError(`模型没有给出可用的优化结果（${lastError?.message ?? '未知原因'}）`);
 	return {
 		...template,
 		generator: 'template',
 		usage: null,
-		warnings: [...template.warnings, `模型生成失败（${lastError?.message ?? '未知原因'}），已用内置模板生成。`],
+		warnings: [
+			...template.warnings,
+			`模型生成失败（${lastError?.message ?? '未知原因'}），已用内置模板生成。${detail}${
+				dump === '' ? '' : `原始回复已保存到 ${dump}，可据此排查。`
+			}`,
+		],
 	};
 }
 
@@ -1421,6 +1575,281 @@ function nodeCommand(script, args) {
 	// The desktop app runs on Electron: ELECTRON_RUN_AS_NODE turns its binary back into node.
 	const env = process.versions.electron === undefined ? process.env : { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
 	return { command: process.execPath, args: [script, ...args], env };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Pack registry and in-place installation                                    */
+/* -------------------------------------------------------------------------- */
+
+/** @returns the index of the `{` of the object a module exports, or -1. */
+function findExportedObject(text) {
+	const direct = /export\s+default\s*\{/.exec(text);
+	if (direct !== null) return direct.index + direct[0].length - 1;
+	const named = /export\s+default\s+([A-Za-z_$][\w$]*)\s*;/.exec(text);
+	if (named !== null) {
+		const pattern = new RegExp(`(?:const|let|var)\\s+${named[1]}\\s*=\\s*\\{`);
+		const found = pattern.exec(text);
+		if (found !== null) return found.index + found[0].length - 1;
+	}
+	const fallback = /(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*\{/.exec(text);
+	return fallback === null ? -1 : fallback.index + fallback[0].length - 1;
+}
+
+/** @returns the index of the `}` matching the `{` at `start`, or -1. */
+function matchingBrace(text, start) {
+	let depth = 0;
+	let mode = 'code';
+	for (let index = start; index < text.length; index += 1) {
+		const char = text[index];
+		if (mode === 'code') {
+			if (char === '/' && text[index + 1] === '/') {
+				mode = 'line';
+				index += 1;
+				continue;
+			}
+			if (char === '/' && text[index + 1] === '*') {
+				mode = 'block';
+				index += 1;
+				continue;
+			}
+			if (char === '"' || char === "'" || char === '`') {
+				mode = char;
+				continue;
+			}
+			if (char === '{') depth += 1;
+			else if (char === '}') {
+				depth -= 1;
+				if (depth === 0) return index;
+			}
+			continue;
+		}
+		if (mode === 'line') {
+			if (char === '\n') mode = 'code';
+			continue;
+		}
+		if (mode === 'block') {
+			if (char === '*' && text[index + 1] === '/') {
+				mode = 'code';
+				index += 1;
+			}
+			continue;
+		}
+		if (char === '\\') {
+			index += 1;
+			continue;
+		}
+		if (char === mode) mode = 'code';
+	}
+	return -1;
+}
+
+/** @returns the indentation the file already uses for object entries. */
+function entryIndent(text) {
+	const sample = /\n(\t+)[A-Za-z_$'"][^\n]*?:\s/.exec(text);
+	return sample === null ? '\t' : sample[1];
+}
+
+/**
+ * Add entries to the object one module exports.
+ *
+ * Existing packs are plain source files, so the only safe way to add a general
+ * to one is to splice entries into those objects and verify the result still
+ * parses.
+ * @returns the patched text.
+ */
+function addObjectEntries(text, block, indent) {
+	const start = findExportedObject(text);
+	if (start === -1) throw new ForgeError('这个文件里找不到导出的对象，无法追加');
+	const end = matchingBrace(text, start);
+	if (end === -1) throw new ForgeError('这个文件的括号不配对，无法追加');
+	const body = (() => {
+		const lines = block.split('\n').filter((line) => line.trim() !== '');
+		if (lines.length === 0) throw new ForgeError('没有可追加的内容');
+		// The block comes from a generated file that is already indented one
+		// level, so strip its common indent before re-indenting for this pack.
+		const common = Math.min(...lines.map((line) => (/^\s*/.exec(line) ?? [''])[0].length));
+		return lines.map((line) => `${indent}${line.slice(common)}`).join('\n');
+	})();
+	const headRaw = text.slice(0, end);
+	const tail = text.slice(end);
+	// The previous last entry must end with a comma, or the splice is invalid.
+	const trimmed = headRaw.replace(/[ \t\r\n]+$/, '');
+	const head = trimmed.endsWith('}') ? `${trimmed},${headRaw.slice(trimmed.length)}` : headRaw;
+	const open = head.endsWith('\n') ? head : `${head}\n`;
+	return `${open}${body}\n${tail}`;
+}
+
+/** @returns the display names of the packs the checkout registers. */
+function registeredPackTitles(nonameRoot) {
+	const file = join(nonameRoot, 'apps', 'core', 'game', 'package.js');
+	const titles = {};
+	if (!isFile(file)) return titles;
+	const text = readFileSync(file, 'utf8');
+	const block = /character:\s*\{([\s\S]*?)\n\t\}/.exec(text);
+	if (block === null) return titles;
+	for (const match of block[1].matchAll(/([A-Za-z0-9_$]+):\s*"([^"]*)"/g)) titles[match[1]] = match[2];
+	return titles;
+}
+
+/** @returns every character pack the checkout ships, newest marker included. */
+function listPacks(nonameRoot) {
+	const base = join(nonameRoot, 'apps', 'core', 'character');
+	if (!existsSync(base)) return [];
+	const titles = registeredPackTitles(nonameRoot);
+	const packs = [];
+	for (const entry of readdirSync(base, { withFileTypes: true })) {
+		if (!entry.isDirectory()) continue;
+		const dir = join(base, entry.name);
+		const characterFile = join(dir, 'character.js');
+		if (!isFile(characterFile)) continue;
+		let count = 0;
+		let characters = '';
+		try {
+			characters = readFileSync(characterFile, 'utf8');
+			count = (characters.match(/^\t[A-Za-z0-9_$'"]+[^\n]*?:\s*\{/gm) ?? []).length;
+		} catch {
+			count = 0;
+		}
+		packs.push({
+			id: entry.name,
+			title: titles[entry.name] ?? entry.name,
+			count,
+			// Packs this plugin wrote carry a marker, so they can be overwritten.
+			generated: isFile(join(dir, '_dsh-noname.json')),
+		});
+	}
+	packs.sort((left, right) => left.id.localeCompare(right.id));
+	return packs;
+}
+
+/** @returns the character table entries of one generated record's files. */
+function recordEntries(record, files) {
+	const characterSource = files['character.js'] ?? '';
+	const start = findExportedObject(characterSource);
+	const end = start === -1 ? -1 : matchingBrace(characterSource, start);
+	if (start === -1 || end === -1) throw new ForgeError('记录的 character.js 无法解析，不能追加到现有包');
+	const body = characterSource.slice(start + 1, end).replace(/^[ \t]*\r?\n/, '').replace(/\s+$/, '');
+	if (body === '') throw new ForgeError('记录的 character.js 是空的');
+	const skills = [];
+	for (const id of record.ids?.skills ?? []) {
+		const block = extractTopLevelEntry(files['skill.js'] ?? '', id);
+		if (block === null) throw new ForgeError(`skill.js 里找不到技能 ${id}`);
+		skills.push(block);
+	}
+	const translateLines = [];
+	const translateSource = files['translate.js'] ?? '';
+	const tStart = findExportedObject(translateSource);
+	const tEnd = tStart === -1 ? -1 : matchingBrace(translateSource, tStart);
+	if (tStart !== -1 && tEnd !== -1) {
+		for (const line of translateSource.slice(tStart + 1, tEnd).split('\n')) {
+			const trimmed = line.trim();
+			if (trimmed === '') continue;
+			// The pack name key would clash with the host pack's own key.
+			if (!trimmed.startsWith(`${record.ids?.pack}:`)) translateLines.push(trimmed);
+		}
+	}
+	const pinyinSource = files['pinyin.js'] ?? '';
+	const pStart = findExportedObject(pinyinSource);
+	const pEnd = pStart === -1 ? -1 : matchingBrace(pinyinSource, pStart);
+	const pinyinLines = [];
+	if (pStart !== -1 && pEnd !== -1) {
+		for (const line of pinyinSource.slice(pStart + 1, pEnd).split('\n')) {
+			const trimmed = line.trim();
+			if (trimmed !== '') pinyinLines.push(trimmed);
+		}
+	}
+	return { characterBody: body, skills, translateLines, pinyinLines };
+}
+
+/**
+ * Check that a module still parses after a splice.
+ *
+ * Balanced braces are not enough: a missing comma between entries is balanced
+ * and still fatal, so the stripped body is compiled here.
+ * @returns true when the source compiles.
+ */
+function parsesAsModule(text) {
+	const stripped = String(text ?? '')
+		.replace(/^\s*import\s[\s\S]*?\sfrom\s*["'][^"']+["'];?[ \t]*$/gm, '')
+		.replace(/^\s*export\s+default\s+/m, 'module.exports = ')
+		.replace(/^\s*export\s+(const|let|var|function|class)\s+/gm, '$1 ')
+		.replace(/^\s*export\s*\{[^}]*\};?[ \t]*$/gm, '');
+	try {
+		new Function('module', 'exports', stripped);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Normalize one extracted entry so several of them can sit side by side.
+ * @returns the entry text with a trailing comma.
+ */
+function asEntry(text) {
+	const trimmed = String(text ?? '').replace(/\s+$/, '');
+	if (trimmed === '') return '';
+	return trimmed.endsWith(',') ? trimmed : `${trimmed},`;
+}
+
+/**
+ * Append one record to a pack that already exists in the checkout.
+ *
+ * Every touched file is backed up first and re-parsed afterwards; a file that
+ * no longer balances is restored, so a bad splice can never leave a broken pack.
+ * @returns `{ steps, backupDir }`.
+ */
+function appendToExistingPack(nonameRoot, packId, record, files, logger) {
+	const dir = join(nonameRoot, 'apps', 'core', 'character', packId);
+	if (!existsSync(dir)) throw new ForgeError(`包里没有 ${packId} 这个目录`);
+	const entries = recordEntries(record, files);
+	const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+	const backupDir = join(dataDir(), 'backups', `${stamp}-${packId}`);
+	const steps = [];
+	const touched = [];
+	const write = (name, next) => {
+		const file = join(dir, name);
+		const before = readFileSync(file, 'utf8');
+		mkdirSync(backupDir, { recursive: true });
+		writeFileSync(join(backupDir, name), before, 'utf8');
+		writeFileSync(file, next, 'utf8');
+		touched.push({ name, before });
+		steps.push(`已追加到 character/${packId}/${name}`);
+	};
+	const characterFile = join(dir, 'character.js');
+	const characterText = readFileSync(characterFile, 'utf8');
+	const characterId = String(record.ids?.character ?? '');
+	if (characterText.includes(`${characterId}:`)) throw new ForgeError(`包里已经有 ${characterId}，先删掉旧的再装`);
+	write('character.js', addObjectEntries(characterText, asEntry(entries.characterBody), entryIndent(characterText)));
+	const skillFile = join(dir, 'skill.js');
+	if (entries.skills.length > 0) {
+		if (!isFile(skillFile)) throw new ForgeError(`包里没有 skill.js，无法追加技能`);
+		const skillText = readFileSync(skillFile, 'utf8');
+		for (const id of record.ids?.skills ?? []) {
+			if (skillText.includes(`${id}:`)) throw new ForgeError(`包里已经有技能 ${id}，先删掉旧的再装`);
+		}
+		const skillBlock = entries.skills.map(asEntry).filter((item) => item !== '').join('\n');
+		write('skill.js', addObjectEntries(skillText, skillBlock, entryIndent(skillText)));
+	}
+	const translateFile = join(dir, 'translate.js');
+	if (isFile(translateFile) && entries.translateLines.length > 0) {
+		const translateText = readFileSync(translateFile, 'utf8');
+		write('translate.js', addObjectEntries(translateText, entries.translateLines.join('\n'), entryIndent(translateText)));
+	}
+	const pinyinFile = join(dir, 'pinyin.js');
+	if (isFile(pinyinFile) && entries.pinyinLines.length > 0) {
+		const pinyinText = readFileSync(pinyinFile, 'utf8');
+		write('pinyin.js', addObjectEntries(pinyinText, entries.pinyinLines.join('\n'), entryIndent(pinyinText)));
+	}
+	// Verify every patched file still compiles; restore the originals on failure.
+	for (const item of touched) {
+		const next = readFileSync(join(dir, item.name), 'utf8');
+		if (balances(next) && parsesAsModule(next)) continue;
+		for (const restore of touched) writeFileSync(join(dir, restore.name), restore.before, 'utf8');
+		throw new ForgeError(`${item.name} 追加后无法编译（可能少了逗号），已还原全部改动`);
+	}
+	logger?.warn('dsh-noname: appended %s to pack %s (backup %s)', record.id, packId, backupDir);
+	return { steps, backupDir };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1483,26 +1912,50 @@ function cacheHitRate(usage) {
 
 /**
  * Look for a Noname checkout near a folder the user picked.
- * Only a handful of bounded places are probed, so this never walks a drive.
- * @returns `{ path, candidates }` where `path` is '' when nothing was found.
+ *
+ * Layouts differ: some keep `noname/` right beside the workspace, others wrap it
+ * in a project folder (`明月杀\noname`). One level of children is probed in both
+ * the base and its parent; a checkout that already has a `dist/` build wins,
+ * because that is the copy people actually run.
+ * @returns `{ path, matches, candidates }`; `path` is '' when nothing was found.
  */
 function detectNoname(base) {
-	const candidates = [];
-	const bases = [base, dirname(resolve(base || '.')), process.cwd()];
-	for (const root of bases) {
-		if (typeof root !== 'string' || root === '') continue;
-		candidates.push(join(root, 'noname'));
-		candidates.push(join(root, '..', 'noname'));
-		candidates.push(root);
-	}
+	const looksLikeCheckout = (root) => isFile(join(root, 'apps', 'core', 'game', 'package.js'));
 	const seen = new Set();
-	for (const candidate of candidates) {
-		const path = resolve(candidate);
-		if (seen.has(path)) continue;
-		seen.add(path);
-		if (isFile(join(path, 'apps', 'core', 'game', 'package.js'))) return { path, candidates: [...seen] };
+	const hits = [];
+	const consider = (path) => {
+		const full = resolve(path);
+		if (seen.has(full)) return;
+		seen.add(full);
+		if (looksLikeCheckout(full)) hits.push(full);
+	};
+	const seed = typeof base === 'string' && base.trim() !== '' ? resolve(base) : process.cwd();
+	// An explicit base is the whole search area: never fall back to the process
+	// working directory, or a test run could adopt an unrelated real checkout.
+	const bases = [seed, dirname(seed)];
+	for (const root of bases) {
+		consider(root);
+		consider(join(root, 'noname'));
+		let entries = [];
+		try {
+			entries = readdirSync(root, { withFileTypes: true });
+		} catch {
+			entries = [];
+		}
+		for (const entry of entries.slice(0, 200)) {
+			if (!entry.isDirectory()) continue;
+			const child = join(root, entry.name);
+			consider(child);
+			consider(join(child, 'noname'));
+		}
 	}
-	return { path: '', candidates: [...seen] };
+	hits.sort((left, right) => {
+		const builtLeft = existsSync(join(left, 'dist')) ? 0 : 1;
+		const builtRight = existsSync(join(right, 'dist')) ? 0 : 1;
+		if (builtLeft !== builtRight) return builtLeft - builtRight;
+		return left.length - right.length;
+	});
+	return { path: hits[0] ?? '', matches: hits, candidates: [...seen] };
 }
 
 /** Create the three workspace folders when missing. */
@@ -1575,6 +2028,8 @@ function recordMeta(record) {
 		status: record.status,
 		skillCount: Array.isArray(record.ids?.skills) ? record.ids.skills.length : 0,
 		skills: formSkillNames(record),
+		packId: String(record.ids?.pack ?? record.form?.packName ?? ''),
+		charId: String(record.ids?.character ?? record.form?.characterId ?? ''),
 		portrait,
 		generator: String(record.generator ?? 'template'),
 		version: displayVersion(record),
@@ -1872,7 +2327,52 @@ export function apply(ctx) {
 	const startOptimizeJob = (source, options) =>
 		startTask({ kind: 'optimize', name: source.name, stage: 'matching' }, (signal, report) => optimizeRecord(source, options, signal, report));
 
-	/** @returns the model route this panel uses: the plugin's own choice, else the DSH default. */
+	/**
+ * Ask the model for the pinyin of one Chinese name.
+ *
+ * The panel lets the pinyin field stay empty; the engine still needs a real
+ * pinyin array for `pinyin.js` and for a readable character id, so it is filled
+ * here once and cached on disk.
+ * @returns the pinyin tokens, or null when the model cannot help.
+ */
+async function autoPinyin(ctx, route, name, signal) {
+	const key = String(name ?? '').trim();
+	if (key === '' || route === null || route === undefined) return null;
+	const llm = ctx.get('llm');
+	if (typeof llm?.stream !== 'function') return null;
+	const cachePath = join(dataDir(), 'pinyin-cache.json');
+	const cache = readJson(cachePath, ctx.logger);
+	const table = cache !== null && typeof cache === 'object' ? cache : {};
+	if (Array.isArray(table[key]) && table[key].length > 0) return table[key];
+	try {
+		const reply = await streamOnce(llm, route, {
+			system:
+				'你只做一件事：把中文人名转成拼音。只输出一个 JSON 对象，形如 {"pinyin":["zhang","fei"]}。每个汉字一项，小写、无声调、ü 写成 v；多音字按人名的习惯读音（姓氏按姓氏读音，如 单 shan、曾 zeng、解 xie、查 zha、区 ou、仇 qiu）。',
+			user: `人名：${key}\n只输出 {"pinyin":[...]}`,
+			signal,
+		});
+		const parsed = parseModelReply(reply.text).value;
+		const list = parsed !== null && Array.isArray(parsed.pinyin) ? parsed.pinyin : null;
+		if (list === null) return null;
+		const tokens = list
+			.map((item) => String(item).toLowerCase().replace(/[^a-z]/g, ''))
+			.filter((item) => item !== '')
+			.slice(0, 12);
+		if (tokens.length === 0) return null;
+		table[key] = tokens;
+		try {
+			writeJson(cachePath, table);
+		} catch {
+			// A cache that cannot be written only costs one extra call next time.
+		}
+		return tokens;
+	} catch (error) {
+		ctx.logger?.warn('dsh-noname: pinyin lookup failed (%s)', error?.message ?? error);
+		return null;
+	}
+}
+
+/** @returns the model route this panel uses: the plugin's own choice, else the DSH default. */
 	const effectiveRoute = () => (isRoute(settings.model) ? settings.model : resolveModel(ctx));
 
 	/** @returns the state payload shared by several endpoints. */
@@ -1911,7 +2411,18 @@ export function apply(ctx) {
 
 	/** Run one generation and persist the result as a draft. */
 	const runGenerate = async (rawForm, signal, report) => {
-		const normalized = normalizeForm(rawForm);
+		// An empty pinyin field is filled by the model before ids are derived.
+		const raw = rawForm !== null && typeof rawForm === 'object' ? { ...rawForm } : {};
+		const given = Array.isArray(raw.pinyin) ? raw.pinyin.length > 0 : String(raw.pinyin ?? '').trim() !== '';
+		if (!given && String(raw.name ?? '').trim() !== '') {
+			if (report !== undefined) report('pinyin');
+			const auto = await autoPinyin(ctx, effectiveRoute(), String(raw.name).trim(), signal);
+			if (auto !== null) {
+				raw.pinyin = auto;
+				raw.pinyinAuto = true;
+			}
+		}
+		const normalized = normalizeForm(raw);
 		if (!normalized.ok) throw new ForgeError(normalized.error);
 		if (workspace === null) throw new ForgeError('请先选择工作区文件夹');
 		const form = normalized.form;
@@ -2022,10 +2533,14 @@ export function apply(ctx) {
 	};
 
 	/**
-	 * Copy one record into the Noname checkout and register its pack.
+	 * Put one record into the Noname checkout.
+	 *
+	 * A pack this plugin created is overwritten file by file; a pack that
+	 * already ships with the engine (DIY and friends) gets the character,
+	 * skills, texts and pinyin spliced into its own modules, with backups.
 	 * @param record - a record as returned by `findRecord`.
-	 * @param options - `{ packName?: string, portraitJpeg?: string }`.
-	 * @returns `{ packDir, charId, packageRegistered, steps }`.
+	 * @param options - `{ packId?: string, portraitJpeg?: string, mode?: 'auto'|'append'|'replace' }`.
+	 * @returns `{ packDir, charId, packageRegistered, steps, backupDir, mode }`.
 	 */
 	const installRecord = (record, options = {}) => {
 		if (settings.nonameRoot === '' || !existsSync(join(settings.nonameRoot, 'apps', 'core'))) {
@@ -2033,16 +2548,35 @@ export function apply(ctx) {
 				`没有找到无名杀源码目录（当前：${settings.nonameRoot === '' ? '未设置' : settings.nonameRoot}）；在面板顶部选择或填写源码目录后再试`,
 			);
 		}
-		const pack = idSafe(options.packName ?? record.ids?.pack ?? record.form?.packName);
+		const pack = idSafe(options.packId ?? options.packName ?? record.ids?.pack ?? record.form?.packName);
 		if (pack === '') throw new ForgeError('包名不合法');
 		const target = packTarget(settings.nonameRoot, pack);
-		mkdirSync(target, { recursive: true });
+		const existing = existsSync(target) && isFile(join(target, 'character.js'));
+		const marked = isFile(join(target, '_dsh-noname.json'));
+		// A pack without our marker belongs to the engine (DIY and friends):
+		// overwriting it would wipe shipped content, so entries are spliced in.
+		const mode = options.mode ?? (existing ? (marked ? 'replace' : 'append') : 'replace');
 		const steps = [];
-		for (const name of PACK_FILES) {
-			const source = join(record.__dir, name);
-			if (!isFile(source)) continue;
-			cpSync(source, join(target, name));
-			steps.push(`已写入 character/${pack}/${name}`);
+		let backupDir = '';
+		if (mode === 'append') {
+			const files = {};
+			for (const name of PACK_FILES) {
+				const file = join(record.__dir, name);
+				if (isFile(file)) files[name] = readFileSync(file, 'utf8');
+			}
+			const appended = appendToExistingPack(settings.nonameRoot, pack, record, files, ctx.logger);
+			steps.push(...appended.steps);
+			backupDir = appended.backupDir;
+		} else {
+			mkdirSync(target, { recursive: true });
+			for (const name of PACK_FILES) {
+				const source = join(record.__dir, name);
+				if (!isFile(source)) continue;
+				cpSync(source, join(target, name));
+				steps.push(`已写入 character/${pack}/${name}`);
+			}
+			// The marker tells a later install that this directory is ours to overwrite.
+			writeJson(join(target, '_dsh-noname.json'), { recordId: record.id, name: record.name, version: displayVersion(record) });
 		}
 		const characterId = String(record.ids?.character ?? record.form?.characterId ?? '');
 		const jpeg = typeof options.portraitJpeg === 'string' && options.portraitJpeg !== '' ? options.portraitJpeg : null;
@@ -2059,9 +2593,16 @@ export function apply(ctx) {
 				steps.push(`已写入 image/character/${characterId}.jpg`);
 			}
 		}
-		const registered = registerPackage(settings.nonameRoot, pack, `${record.name}包`);
-		steps.push(registered.reason);
-		return { packDir: target, charId: characterId, packageRegistered: registered.registered, steps };
+		let packageRegistered = true;
+		if (mode === 'append') {
+			steps.push(`${pack} 包本来就已登记，无需改 package.js`);
+		} else {
+			const registered = registerPackage(settings.nonameRoot, pack, `${record.name}包`);
+			packageRegistered = registered.registered;
+			steps.push(registered.reason);
+		}
+		steps.push('游戏里需要刷新/重开，并在「菜单 → 武将」里确认该包已开启，新武将才会出现');
+		return { packDir: target, charId: characterId, packageRegistered, steps, backupDir, mode, packId: pack };
 	};
 
 	/**
@@ -2229,6 +2770,7 @@ export function apply(ctx) {
 				return sendJson(res, 200, {
 					ok: true,
 					found: found.path,
+					matches: found.matches,
 					candidates: found.candidates,
 					nonameRoot: settings.nonameRoot,
 					nonameFound: settings.nonameRoot !== '' && existsSync(join(settings.nonameRoot, 'apps', 'core')),
@@ -2544,13 +3086,29 @@ export function apply(ctx) {
 				return sendJson(res, 200, { ok: true, job: jobBrief(job) });
 			}
 
+			if (action === 'packs') {
+				if (method !== 'GET') return sendText(res, 405, 'method not allowed');
+				const packs = settings.nonameRoot === '' ? [] : listPacks(settings.nonameRoot);
+				return sendJson(res, 200, {
+					ok: true,
+					nonameRoot: settings.nonameRoot,
+					nonameFound: settings.nonameRoot !== '' && existsSync(join(settings.nonameRoot, 'apps', 'core')),
+					packs,
+					suggested: packs.find((pack) => pack.id === 'diy')?.id ?? packs[0]?.id ?? 'diy',
+				});
+			}
+
 			if (action === 'install') {
 				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
 				if (workspace === null) return sendJson(res, 400, { ok: false, error: '请先选择工作区文件夹' });
 				const body = await readJsonBody(req);
 				const record = findRecord(workspace, body.id, ctx.logger);
 				if (record === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
-				const result = installRecord(record, { packName: body.packName, portraitJpeg: body.portraitJpeg });
+				const result = installRecord(record, {
+					packId: body.packId ?? body.packName,
+					portraitJpeg: body.portraitJpeg,
+					mode: body.mode,
+				});
 				return sendJson(res, 200, { ok: true, ...result });
 			}
 
@@ -2592,6 +3150,7 @@ export function apply(ctx) {
 		library: () => library(),
 		generate: runGenerate,
 		optimize: optimizeRecord,
+		install: installRecord,
 		setWorkspace: (path) => {
 			workspace = ensureWorkspace(path);
 			settings.workspace = workspace;
@@ -2834,14 +3393,15 @@ function registerTools(ctx, handle) {
 
 	register({
 		name: 'noname_forge_records',
-		description: '管理无名杀武将记录：列出、读取、改状态（working/history/favorite）、删除，或优化一条已完成的记录（生成新版本，旧版本保留）。',
+		description: '管理无名杀武将记录：列出、读取、改状态（working/history/favorite）、装进无名杀（默认追加到 DIY 包）、优化一条已完成的记录（生成新版本，旧版本保留）、删除。',
 		parameters: {
 			type: 'object',
 			properties: {
-				action: { type: 'string', enum: ['list', 'get', 'status', 'delete', 'optimize'], description: '操作' },
+				action: { type: 'string', enum: ['list', 'get', 'status', 'delete', 'optimize', 'install'], description: '操作' },
 				id: { type: 'string', description: '记录 id' },
 				status: { type: 'string', enum: ['working', 'history', 'favorite'], description: '目标状态' },
 				hint: { type: 'string', description: 'optimize 时这一轮要修的点，留空则让模型自查' },
+				packId: { type: 'string', description: 'install 时要装进的包（如 diy）；省略则用记录自己的包' },
 			},
 			required: ['action'],
 			additionalProperties: false,
@@ -2888,6 +3448,16 @@ function registerTools(ctx, handle) {
 					...Object.entries(out.files).map(([file, text]) => `## ${file}\n\`\`\`js\n${text}\n\`\`\``),
 				].join('\n');
 			}
+			if (input.action === 'install') {
+				const out = handle.install(record, { packId: typeof input.packId === 'string' ? input.packId : undefined });
+				return [
+					`已安装：${record.name} → ${out.packId}（${out.mode === 'append' ? '追加进已有包' : '写入独立包'}）`,
+					...(out.steps ?? []).map((line) => `- ${line}`),
+					out.backupDir === '' ? '' : `备份：${out.backupDir}`,
+				]
+					.filter((line) => line !== '')
+					.join('\n');
+			}
 			if (input.action === 'delete') {
 				handle.deleteRecord(record);
 				return `已删除 ${record.name}（${record.id}）。`;
@@ -2925,4 +3495,17 @@ export const __internal = {
 	loadLibrary,
 	parseDataUrl,
 	pngSize,
+	parseModelReply,
+	acceptModelFiles,
+	repairJson,
+	detectNoname,
+	generateFiles,
+	streamOnce,
+	findExportedObject,
+	addObjectEntries,
+	recordEntries,
+	appendToExistingPack,
+	listPacks,
+	parsesAsModule,
+	asEntry,
 };

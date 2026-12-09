@@ -87,7 +87,7 @@ window.__ModuleLoader__.load({
 			custom: 'groupCustom',
 		};
 		/** Job stage reported by the Host, mapped to its progress label. */
-		const STAGE_KEYS = { matching: 'generatePhase1', generating: 'generatePhase2', writing: 'generatePhase3' };
+		const STAGE_KEYS = { pinyin: 'generatePhase0', matching: 'generatePhase1', generating: 'generatePhase2', writing: 'generatePhase3' };
 		/** An optimize run walks its own three stages; same brief, other words. */
 		const OPT_STAGE_KEYS = { matching: 'optStageMatching', optimizing: 'optStageOptimizing', writing: 'optStageWriting' };
 		/** A hint longer than this is trimmed; the Host keeps the rest short too. */
@@ -205,10 +205,13 @@ window.__ModuleLoader__.load({
 			fieldPrefixHint: '可选，会拼在武将名前面。',
 			fieldPinyin: '拼音',
 			fieldPinyinPlaceholder: 'shi, yan, wu, jiang',
-			fieldPinyinHint: '可选，逗号分隔；留空自动生成。',
-			fieldPack: '包名',
+			fieldPinyinHint: '可选，逗号分隔；留空由 AI 自动识别（含姓氏多音字）。',
+			fieldPack: '添加到包',
 			fieldPackPlaceholder: 'shiyan',
-			fieldPackHint: '小写字母；留空由拼音生成。',
+			fieldPackHint: '默认追加到 DIY 包；也可以选其它已有包，或新建一个包。',
+			fieldPackNew: '新建包…',
+			fieldPackNewName: '新包名（小写字母）',
+			fieldPackNone: '（未识别到无名杀目录，生成后仍可手动安装）',
 			fieldSex: '性别',
 			fieldGroup: '势力',
 			fieldCustomSex: '自定义性别',
@@ -273,6 +276,7 @@ window.__ModuleLoader__.load({
 			generate: '生成武将',
 			generateCancel: '取消生成',
 			generateElapsed: '已用时 {sec} 秒',
+			generatePhase0: '正在识别拼音',
 			generatePhase1: '正在匹配参考库',
 			generatePhase2: '正在套用范例',
 			generatePhase3: '正在写代码',
@@ -301,6 +305,7 @@ window.__ModuleLoader__.load({
 			resultInstalling: '安装中…',
 			resultInstallSteps: '安装步骤',
 			resultInstallDone: '已安装到 {path}',
+			installBackup: '原文件已备份到 {path}',
 			installedTitle: '已自动安装',
 			resultUsage: '本次用量',
 			resultUsageLine: '输入 {input} / 输出 {output} / 缓存命中 {rate}',
@@ -449,10 +454,13 @@ window.__ModuleLoader__.load({
 			fieldPrefixHint: 'Optional, prefixed to the name.',
 			fieldPinyin: 'Pinyin',
 			fieldPinyinPlaceholder: 'shi, yan, wu, jiang',
-			fieldPinyinHint: 'Optional, comma separated; generated when empty.',
-			fieldPack: 'Pack name',
+			fieldPinyinHint: 'Optional, comma separated; filled by AI when empty (surname readings included).',
+			fieldPack: 'Add to pack',
 			fieldPackPlaceholder: 'shiyan',
-			fieldPackHint: 'Lowercase letters; derived from the pinyin when empty.',
+			fieldPackHint: 'Appended to DIY by default; pick another pack or create a new one.',
+			fieldPackNew: 'New pack…',
+			fieldPackNewName: 'New pack id (lowercase)',
+			fieldPackNone: '(No Noname checkout found; you can still install later.)',
 			fieldSex: 'Gender',
 			fieldGroup: 'Kingdom',
 			fieldCustomSex: 'Custom gender',
@@ -517,6 +525,7 @@ window.__ModuleLoader__.load({
 			generate: 'Generate general',
 			generateCancel: 'Cancel',
 			generateElapsed: '{sec}s elapsed',
+			generatePhase0: 'Reading the pinyin',
 			generatePhase1: 'Matching the reference library',
 			generatePhase2: 'Applying the examples',
 			generatePhase3: 'Writing the code',
@@ -545,6 +554,7 @@ window.__ModuleLoader__.load({
 			resultInstalling: 'Installing…',
 			resultInstallSteps: 'Install steps',
 			resultInstallDone: 'Installed to {path}',
+			installBackup: 'Originals backed up to {path}',
 			installedTitle: 'Installed automatically',
 			resultUsage: 'This run',
 			resultUsageLine: 'in {input} / out {output} / cache hit {rate}',
@@ -620,6 +630,8 @@ window.__ModuleLoader__.load({
 .nn-pickLabel{flex:none;font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-secondary)}
 .nn-select{box-sizing:border-box;width:100%;max-width:240px;height:30px;padding:0 6px;border:.5px solid var(--dsw-alias-border-l2);border-radius:7px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px}
 .nn-select:hover{border-color:var(--dsw-alias-label-secondary)}
+.nn-selectWide{max-width:100%}
+.nn-packField{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
 .nn-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .nn-usage{min-width:0;font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .nn-usageValue{color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}
@@ -959,6 +971,7 @@ window.__ModuleLoader__.load({
 			maxHp: '4',
 			hujia: '0',
 			packName: '',
+			packNewName: '',
 			autoInstall: false,
 			skills: [emptySkill()],
 		});
@@ -984,27 +997,32 @@ window.__ModuleLoader__.load({
 		 * @returns the form payload of SPEC.md §4 from the UI state. `isZhugong` is
 		 *   no longer sent: the Host derives the carrier from the `zhu` category.
 		 */
-		const toPayload = (form) => ({
-			name: form.name.trim(),
-			prefix: form.prefix.trim(),
-			pinyin: splitPinyin(form.pinyin),
-			names: '',
-			sex: SEX_IDS.includes(form.sex) ? form.sex : 'male',
-			sexCustom: form.sex === 'custom' ? form.sexCustom.trim() : '',
-			group: GROUP_IDS.includes(form.group) ? form.group : 'qun',
-			groupCustom: form.group === 'custom' ? form.groupCustom.trim() : '',
-			hp: asNumber(form.hp, 4),
-			maxHp: asNumber(form.maxHp, 4),
-			hujia: asNumber(form.hujia, 0),
-			packName: form.packName.trim(),
-			autoInstall: form.autoInstall === true,
-			skills: form.skills.map((skill) => ({
-				name: skill.name.trim(),
-				description: skill.description.trim(),
-				categories: normalizeCats(skill.categories),
-				audio: 2,
-			})),
-		});
+		const toPayload = (form, defaultPack) => {
+			const chosen = String(form.packName ?? '').trim();
+			const custom = String(form.packNewName ?? '').trim();
+			const packName = chosen === '__new__' ? custom : chosen === '' ? String(defaultPack ?? '') : chosen;
+			return {
+				name: form.name.trim(),
+				prefix: form.prefix.trim(),
+				pinyin: splitPinyin(form.pinyin),
+				names: '',
+				sex: SEX_IDS.includes(form.sex) ? form.sex : 'male',
+				sexCustom: form.sex === 'custom' ? form.sexCustom.trim() : '',
+				group: GROUP_IDS.includes(form.group) ? form.group : 'qun',
+				groupCustom: form.group === 'custom' ? form.groupCustom.trim() : '',
+				hp: asNumber(form.hp, 4),
+				maxHp: asNumber(form.maxHp, 4),
+				hujia: asNumber(form.hujia, 0),
+				packName: packName,
+				autoInstall: form.autoInstall === true,
+				skills: form.skills.map((skill) => ({
+					name: skill.name.trim(),
+					description: skill.description.trim(),
+					categories: normalizeCats(skill.categories),
+					audio: 2,
+				})),
+			};
+		};
 
 		/** @returns the validation problems, in display order. */
 		const validateForm = (form, say) => {
@@ -1955,6 +1973,12 @@ window.__ModuleLoader__.load({
 
 			const sexItems = SEX_IDS.map((id) => ({ id, label: enumLabel(t, SEX_KEYS, id, 'sexCustom') }));
 			const groupItems = GROUP_IDS.map((id) => ({ id, label: enumLabel(t, GROUP_KEYS, id, 'groupCustom') }));
+			const packInfo = asMap(props.packs);
+			const packList = asList(packInfo.packs).filter((pack) => pack !== null && typeof pack === 'object');
+			const packSuggested = asText(packInfo.suggested, 'diy');
+			const packChosen = String(form.packName ?? '').trim();
+			const packKnown = packList.some((pack) => pack.id === packChosen) || packList.length === 0;
+			const packValue = packChosen === '__new__' ? '__new__' : packChosen === '' ? (packList.some((pack) => pack.id === packSuggested) ? packSuggested : '') : packKnown ? packChosen : '__new__';
 
 			const addSkill = () => {
 				if (form.skills.length >= MAX_SKILLS) return;
@@ -2036,13 +2060,42 @@ window.__ModuleLoader__.load({
 						),
 						field(
 							t('fieldPack'),
-							input('nn-input', {
-								type: 'text',
-								value: form.packName,
-								placeholder: t('fieldPackPlaceholder'),
-								title: t('fieldPackHint'),
-								onChange: (event) => update({ packName: event.target.value }),
-							}),
+							div(
+								'nn-packField',
+								null,
+								h(
+									'select',
+									{
+										className: 'nn-select nn-selectWide',
+										value: packValue,
+										title: t('fieldPackHint'),
+										'aria-label': t('fieldPack'),
+										onChange: (event) => update({ packName: event.target.value }),
+									},
+									...(packList.length === 0
+										? [h('option', { key: '__none', value: '' }, t('fieldPackNone'))]
+										: packList.map((pack) =>
+												h(
+													'option',
+													{ key: pack.id, value: pack.id },
+													`${asText(pack.title, pack.id)} · ${pack.id}${Number(pack.count) > 0 ? ` · ${pack.count}` : ''}`,
+												),
+											)),
+									packValue !== '' && packValue !== '__new__' && !packList.some((pack) => pack.id === packValue)
+										? h('option', { key: packValue, value: packValue }, packValue)
+										: null,
+									h('option', { key: '__new__', value: '__new__' }, t('fieldPackNew')),
+								),
+								packValue === '__new__'
+									? input('nn-input', {
+											type: 'text',
+											value: form.packNewName,
+											placeholder: t('fieldPackPlaceholder'),
+											title: t('fieldPackNewName'),
+											onChange: (event) => update({ packNewName: event.target.value }),
+										})
+									: null,
+							),
 						),
 					),
 					div(
@@ -2480,8 +2533,8 @@ window.__ModuleLoader__.load({
 				try {
 					let payload = null;
 					const base = { id: result.id };
-					const packName = asText(record.packName, '');
-					if (packName !== '') base.packName = packName;
+					const packId = asText(record.packId, '');
+					if (packId !== '') base.packId = packId;
 					try {
 						payload = await api('/install', {
 							body: jpeg === null ? base : { ...base, portraitJpeg: jpeg },
@@ -2493,8 +2546,11 @@ window.__ModuleLoader__.load({
 						if (jpeg === null) throw error;
 						payload = await api('/install', { body: base, timeout: 180000, signal: props.signal });
 					}
-					setSteps(asList(payload?.steps));
+					const steps = asList(payload?.steps).slice();
+					if (asText(payload?.backupDir, '') !== '') steps.push(say('installBackup', { path: payload.backupDir }));
+					setSteps(steps);
 					props.onNotice({ tone: 'ok', text: t('resultInstallDone', { path: asText(payload?.packDir, asText(payload?.charId, '')) }) });
+					if (typeof props.onInstalled === 'function') props.onInstalled();
 				} catch (error) {
 					props.onNotice({ tone: 'error', text: readError(error) });
 				} finally {
@@ -2816,6 +2872,8 @@ window.__ModuleLoader__.load({
 			const [detecting, setDetecting] = React.useState(false);
 			const [rootPicking, setRootPicking] = React.useState(false);
 			const [models, setModels] = React.useState(null);
+			/** Character packs the detected checkout ships, for the pack picker. */
+			const [packs, setPacks] = React.useState(null);
 			const [modelPick, setModelPick] = React.useState('');
 			const [switchingModel, setSwitchingModel] = React.useState(false);
 			const [rebuilding, setRebuilding] = React.useState(false);
@@ -2825,6 +2883,8 @@ window.__ModuleLoader__.load({
 
 			const formRef = React.useRef(form);
 			formRef.current = form;
+			/** The pack the picker starts on: DIY when the checkout has it. */
+			const defaultPack = asText(asMap(packs).suggested, 'diy');
 			const portraitRef = React.useRef(portrait);
 			portraitRef.current = portrait;
 			/** Aborts the page's own short requests on unmount; never the job. */
@@ -2864,6 +2924,18 @@ window.__ModuleLoader__.load({
 					setModels(payload);
 					return payload;
 				} catch {
+					return null;
+				}
+			}, []);
+
+			/** @returns the `/packs` payload, so the pack picker lists real packs. */
+			const loadPacks = React.useCallback(async () => {
+				try {
+					const payload = await api('/packs', { timeout: 20000, signal: abortRef.current.signal });
+					setPacks(payload);
+					return payload;
+				} catch {
+					setPacks(null);
 					return null;
 				}
 			}, []);
@@ -3068,6 +3140,12 @@ window.__ModuleLoader__.load({
 				void loadModels();
 			}, [loadModels]);
 
+			// Packs are listed from the detected checkout; reload when it changes.
+			React.useEffect(() => {
+				if (phase !== 'ready') return;
+				void loadPacks();
+			}, [loadPacks, phase, asText(asMap(data).nonameRoot, ''), asMap(data).nonameFound]);
+
 			// Keep the selector aligned with whatever the Host calls "selected".
 			React.useEffect(() => {
 				setModelPick(modelsPick(models));
@@ -3085,7 +3163,7 @@ window.__ModuleLoader__.load({
 				dropDraftTimer();
 				draftTimerRef.current = setTimeout(() => {
 					draftTimerRef.current = 0;
-					const body = formIsEmpty(formRef.current) ? { form: null } : { form: toPayload(formRef.current) };
+					const body = formIsEmpty(formRef.current) ? { form: null } : { form: toPayload(formRef.current, defaultPack) };
 					void api('/draft', { body, timeout: 15000 }).catch(() => {});
 				}, DRAFT_MS);
 				return () => {
@@ -3129,7 +3207,7 @@ window.__ModuleLoader__.load({
 					if (draftTimerRef.current !== 0) {
 						clearTimeout(draftTimerRef.current);
 						draftTimerRef.current = 0;
-						const body = formIsEmpty(formRef.current) ? { form: null } : { form: toPayload(formRef.current) };
+						const body = formIsEmpty(formRef.current) ? { form: null } : { form: toPayload(formRef.current, defaultPack) };
 						void api('/draft', { body, timeout: 10000 }).catch(() => {});
 					}
 					abortRef.current.abort();
@@ -3297,7 +3375,7 @@ window.__ModuleLoader__.load({
 				setNotice(null);
 				setElapsed(0);
 				try {
-					const body = { form: toPayload(form) };
+					const body = { form: toPayload(form, defaultPack) };
 					if (portrait !== '') body.portraitDataUrl = portrait;
 					// The Host starts a background job and answers at once; this POST
 					// is never aborted, so leaving the page cannot kill the work.
@@ -3707,6 +3785,7 @@ window.__ModuleLoader__.load({
 						onDelete: (id) => void removeRecord(id),
 						onOptimize: (id, options) => void startOptimize(id, options),
 						onOpenParent: (id) => void openRecord(id, false),
+						onInstalled: () => void loadPacks(),
 						onNotice: setNotice,
 					}),
 				);
@@ -3738,6 +3817,7 @@ window.__ModuleLoader__.load({
 						job,
 						elapsed,
 						rootReady,
+						packs,
 						portrait,
 						sourceUrl: portraitSource,
 						cropKey: cropEpoch,
