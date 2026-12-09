@@ -1,5 +1,17 @@
 # 更新日志
 
+## v1.2.0
+
+### 参考库只当参考，不许整段照抄
+- 生成提示词新增两条硬规则：①范例只用来学结构和 API，具体逻辑必须按「技能描述」自己写，只有描述几乎一致或只差数值（张数 / 体力 / 次数）时才可直接沿用；②`trigger` 的 `xxxAfter` 只是登记名，`event.name` 没有后缀（`cardsDiscardAfter` → `"cardsDiscard"`、`loseAfter` → `"lose"`），取牌用 `event.getd?.() ?? event.cards`。
+- 生成后新增**照抄检测**：把每个技能块与命中的范例做 8 字 shingle 覆盖率比较，≥ 0.72 且技能描述与范例不同 → 判定为照抄，带着原因自动重写一次；仍照抄就写进结果告警（面板与工具输出都能看到）。
+- `smellWarnings` 新增两条：`event.name === "xxxAfter"`（永远不成立）、`trigger.nullifiedTargets`（本引擎没有该字段）。
+
+### 修「策」标记不显示数量、锦囊进弃牌堆不涨
+- 根因：触发声明写的是 `cardsDiscardAfter`，但引擎里**事件的 `name` 是 `cardsDiscard`**（`After` 只是触发登记名），原 `filter` 拿 `event.name === "cardsDiscardAfter"` 判断，永远为 false；开局三策又只依赖 `phaseBefore`。
+- 现在：`global: ["gameStart", "cardsDiscardAfter"]` + `player: ["enterGame", "damageEnd"]`，`filter`/`content` 按真实事件名分支；每次 `addMark` 之后显式 `player.markSkill("dnmvp4b_ce")`；`intro.markcount` 封顶 12（武将牌上显示 策1…策12）；`addMark` 本身也封顶到 12。
+- 记 V1.5（`20261209234500-v15xun`）并覆盖安装进 `diy`。逻辑用桩对象跑过：`gameStart` → +3、`cardsDiscard`（2 张锦囊）→ +2、满 12 且受伤 → 觉醒、体力为 1 的锦囊 → `trigger.cancel()`。
+
 ## v1.1.9
 
 ### 修 谋荀攸 运行时崩溃（`trigger.nullifiedTargets is undefined`）

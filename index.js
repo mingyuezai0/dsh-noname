@@ -1086,7 +1086,9 @@ const CONVENTIONS = `无名杀（Noname / 三国杀开源引擎）自制武将�
 9. 只使用这些已在引擎源码出现的 API：player.draw / player.recover / player.damage / player.loseHp / player.gain / player.modedDiscard(cards) / player.chooseToDiscard / player.chooseBool / player.chooseTarget / player.choosePlayerCard / player.judge / player.useCard / player.awakenSkill / player.markSkill / player.changeZhuanhuanji / player.getCards("h") / player.countCards / player.isDamaged / game.hasPlayer / game.log / get.prompt / get.prompt2 / get.value / get.attitude / get.recoverEffect / get.player。不要杜撰方法名。
 10. 让牌「对你无效」写 \`trigger: { target: "useCardToBefore" }\` + \`trigger.cancel()\`（引擎没有 \`nullifiedTargets\` 字段，写它会直接崩）；关心「锦囊牌进入弃牌堆」用 \`trigger: { global: "cardsDiscardAfter" }\`，牌在 \`event.cards\`；游戏开始的一次性效果用 \`player: "enterGame"\` 或 \`global: "phaseBefore"\` + \`game.phaseNumber === 0\`，并用 \`player.storage.<技能id>_done\` 防止重复触发。
 11. 用\`标记\`计数时，标记本身放在一个独立的隐藏技能里：\`{ nopop: true, mark: true, marktext: "策", intro: { name: "策", content: "mark" } }\`，其它技能用 \`player.addMark("<那个技能id>", n)\` / \`player.countMark(...)\` / \`player.removeMark(...)\` 读写；不要把 addMark 挂在会觉醒失效的技能上。
-12. files 必须**五项齐全**：character.js、skill.js、translate.js、index.js、pinyin.js。index.js 与 pinyin.js 最容易被漏掉，务必给出。pinyin.js 的键是武将中文名，值是拼音数组。`;
+12. **参考范例只是参考，不能整段照抄**：范例用来学结构和 API 用法，具体逻辑必须按「技能描述」自己写。只有描述几乎一致、或只差数值（张数、体力、次数）时才可以沿用范例，其余情况照抄会被判为不合格并要求重写。
+13. **触发名 ≠ 事件名**：\`trigger: { global: "cardsDiscardAfter" }\` 触发时 \`event.name\` 是 \`"cardsDiscard"\`（\`loseAfter\` 是 \`"lose"\`，\`useCardAfter\` 是 \`"useCard"\`）；判断事件名要用事件名，取牌用 \`event.getd?.() ?? event.cards\`。
+14. files 必须**五项齐全**：character.js、skill.js、translate.js、index.js、pinyin.js。index.js 与 pinyin.js 最容易被漏掉，务必给出。pinyin.js 的键是武将中文名，值是拼音数组。`;
 
 /** @returns the prompt asking the model for one pack; `compact` drops ceremony. */
 function buildPrompt(form, matches, snippets, compact = false) {
@@ -1617,6 +1619,61 @@ function repairPackKeys(text) {
 	return { text: out, fixes };
 }
 
+/**
+ * @returns 0..1 — how much of one skill block also appears verbatim in an
+ *   example's source (8-character shingles over whitespace-stripped code).
+ */
+function codeOverlap(skillCode, exampleCode) {
+	const normalize = (text) => String(text ?? '').replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, '');
+	const source = normalize(skillCode);
+	const reference = normalize(exampleCode);
+	const size = 8;
+	if (source.length < size * 4 || reference.length < size * 4) return 0;
+	const grams = new Map();
+	for (let index = 0; index + size <= reference.length; index += 1) {
+		const gram = reference.slice(index, index + size);
+		grams.set(gram, (grams.get(gram) ?? 0) + 1);
+	}
+	let hits = 0;
+	let total = 0;
+	for (let index = 0; index + size <= source.length; index += 1) {
+		const gram = source.slice(index, index + size);
+		total += 1;
+		const left = grams.get(gram) ?? 0;
+		if (left > 0) {
+			hits += 1;
+			grams.set(gram, left - 1);
+		}
+	}
+	return total === 0 ? 0 : hits / total;
+}
+
+/**
+ * @returns the skills whose implementation is almost a verbatim copy of one
+ *   reference example. A copy is fine when the description is the same (same
+ *   skill) — the point is to stop the model from recycling a different skill.
+ */
+function copiedSkills(skillSource, form, matches) {
+	const copied = [];
+	for (const skill of form.skills) {
+		const block = extractTopLevelEntry(skillSource ?? '', skill.id);
+		if (block === null || block.length < 160) continue;
+		let best = 0;
+		let bestName = '';
+		for (const item of matches ?? []) {
+			if (typeof item?.code !== 'string' || item.code === '') continue;
+			if (String(item.description ?? '').trim() === String(skill.description ?? '').trim()) continue;
+			const score = codeOverlap(block, item.code);
+			if (score > best) {
+				best = score;
+				bestName = String(item.name ?? '');
+			}
+		}
+		if (best >= 0.72) copied.push(`${skill.name || skill.id}≈${bestName || '范例'}`);
+	}
+	return copied;
+}
+
 /** @returns a short reason when one generated file looks unusable. */
 function inspectFile(name, text, form) {
 	if (typeof text !== 'string' || text.trim() === '') return '内容为空';
@@ -1686,6 +1743,9 @@ function smellWarnings(text) {
 	}
 	if (/\baddMark\(/.test(text) && !/marktext\s*:/.test(text)) {
 		out.push('用了 addMark 但没有任何 marktext：标记披不到武将牌上，至少给持有标记的技能写 marktext + intro。');
+	}
+	if (/\b(?:event|trigger|evt)\.name\s*===?\s*["'][A-Za-z]+After["']/.test(text)) {
+		out.push('用 event.name 去比 "xxxAfter" 永远不会成立：After 只是触发登记名，事件名没有后缀（cardsDiscardAfter → "cardsDiscard"，loseAfter → "lose"）。');
 	}
 	return out;
 }
@@ -1789,14 +1849,18 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 	// A truncated or empty reply means the prompt was too heavy for this route;
 	// the retry sends fewer examples, compressed files and asks for bare JSON.
 	let compact = preferences.compress === true;
+	// One retry is reserved for "you copied the example" — the reference library
+	// teaches structure, not the answer.
+	let copyNote = '';
 	for (let attempt = 0; attempt < CALL_ATTEMPTS; attempt += 1) {
-		const user = optimizing
+		const base = optimizing
 			? typeof override.user === 'function'
 				? override.user(compact, attempt)
 				: compact
 					? `${override.user}\n\n再次强调：只输出一个 JSON 对象，不要解释、不要思考过程。`
 					: override.user
 			: buildPrompt(form, compact ? matches.slice(0, 2) : matches, compact ? snippets.slice(0, 3) : snippets, compact);
+		const user = copyNote === '' ? base : `${base}\n\n## 上一轮被打回的原因\n${copyNote}`;
 		try {
 			const reply = await streamOnce(llm, route, { system, user, signal, maxTokens: budget.tokens });
 			lastReply = reply.text;
@@ -1814,6 +1878,17 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 			const warnings = [...accepted.warnings, ...template.warnings, ...smells];
 			for (const item of accepted.rejected) {
 				warnings.push(`模型给出的 ${item.name} 不可用（${item.reason}），已用模板补齐。`);
+			}
+			// Reference examples are teaching material: an implementation that is a
+			// verbatim copy of a *different* skill is rejected once and re-asked.
+			const copied = optimizing ? [] : copiedSkills(merged['skill.js'], form, matches);
+			if (copied.length > 0 && copyNote === '' && attempt < CALL_ATTEMPTS - 1) {
+				copyNote = `这些技能几乎照抄了参考范例：${copied.join('、')}。范例只用来学结构和 API，请按技能描述重新实现；只有效果完全一致或只差数值时才可沿用。`;
+				reasons.push(`与范例过于相似：${copied.join('、')}`);
+				continue;
+			}
+			if (copied.length > 0) {
+				warnings.push(`以下技能仍与参考范例高度相似，建议手动确认是否照抄：${copied.join('、')}`);
 			}
 			return {
 				files: merged,
