@@ -130,18 +130,31 @@ const TAG_HINTS = new Map([
 	['enterGame', '游戏开始时'],
 ]);
 
-/** @returns this bundle's version, read from its manifest once. */
-function readBundleVersion() {
+/**
+ * @returns this bundle's version, read from its manifest.
+ *
+ * Read lazily (and cached by mtime) instead of at import time: a linked plugin
+ * directory is edited in place, and a long-lived Host process must not keep
+ * reporting the version it saw when it first loaded the module.
+ */
+let versionCache = { stamp: -1, value: '0.0.0' };
+function pluginVersion() {
+	const file = join(BUNDLE_DIR, 'package.json');
+	let stamp = 0;
 	try {
-		const manifest = JSON.parse(readFileSync(join(BUNDLE_DIR, 'package.json'), 'utf8'));
-		return String(manifest.version ?? '0.0.0');
+		stamp = statSync(file).mtimeMs;
 	} catch {
-		return '0.0.0';
+		return versionCache.value;
 	}
+	if (versionCache.stamp === stamp) return versionCache.value;
+	try {
+		const manifest = JSON.parse(readFileSync(file, 'utf8'));
+		versionCache = { stamp, value: String(manifest.version ?? '0.0.0') };
+	} catch {
+		// Keep the last known version when the manifest is mid-write.
+	}
+	return versionCache.value;
 }
-
-/** Displayed in the panel instead of a build timestamp. */
-const PLUGIN_VERSION = readBundleVersion();
 
 /** Fallback noname checkout used when the user has not set one. */
 const DEFAULT_NONAME = '';
@@ -306,6 +319,22 @@ function clampInt(value, min, max, fallback) {
 /** @returns the text with a single trailing newline. */
 function normalizeFile(text) {
 	return `${String(text ?? '').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+}
+
+/**
+ * Escape text for one double-quoted JavaScript string.
+ *
+ * Skill descriptions are written by hand and may contain line breaks or
+ * quotes; pasting them raw produced `Unterminated string constant` in the
+ * generated translate.js.
+ * @returns the escaped text.
+ */
+function escapeJs(text) {
+	return String(text ?? '')
+		.replace(/\\/g, '\\\\')
+		.replace(/"/g, '\\"')
+		.replace(/\r\n|\r|\n/g, '\\n')
+		.replace(/\t/g, '\\t');
 }
 
 /* -------------------------------------------------------------------------- */
@@ -924,24 +953,24 @@ function synthesizeFiles(form) {
 	if (form.hujia > 0) characterLines.push(`\t\thujia: ${form.hujia},`);
 	if (form.isZhugong) characterLines.push('\t\tisZhugong: true,');
 	characterLines.push(`\t\tskills: [${form.skills.map((skill) => `"${skill.id}"`).join(', ')}],`);
-	characterLines.push(`\t\tnames: "${characterTitle(form)}",`);
+	characterLines.push(`\t\tnames: "${escapeJs(characterTitle(form))}",`);
 	characterLines.push('\t},');
 	characterLines.push('};');
 	characterLines.push('');
 	characterLines.push('export default characters;');
 
 	translateLines.push('const translates = {');
-	translateLines.push(`\t${form.packName}: "${form.name}包",`);
-	translateLines.push(`\t${form.characterId}: "${form.name}",`);
-	if (form.prefix !== '') translateLines.push(`\t${form.characterId}_prefix: "${form.prefix}",`);
+	translateLines.push(`\t${form.packName}: "${escapeJs(form.name)}包",`);
+	translateLines.push(`\t${form.characterId}: "${escapeJs(form.name)}",`);
+	if (form.prefix !== '') translateLines.push(`\t${form.characterId}_prefix: "${escapeJs(form.prefix)}",`);
 	for (const skill of form.skills) {
 		const synthesized = synthesizeSkill(form, skill, []);
 		skillLines.push(synthesized.code);
 		notes.push(synthesized.note);
-		translateLines.push(`\t${skill.id}: "${skill.name || '技'}",`);
-		translateLines.push(`\t${skill.id}_info: "${skill.description.replace(/"/g, '\\"')}",`);
+		translateLines.push(`\t${skill.id}: "${escapeJs(skill.name || '技')}",`);
+		translateLines.push(`\t${skill.id}_info: "${escapeJs(skill.description)}",`);
 	}
-	translateLines.push(`\t${form.packName}_default: "${form.name}组",`);
+	translateLines.push(`\t${form.packName}_default: "${escapeJs(form.name)}组",`);
 	translateLines.push('};');
 	translateLines.push('');
 	translateLines.push('export default translates;');
@@ -1392,6 +1421,9 @@ function balances(text) {
 function inspectFile(name, text, form) {
 	if (typeof text !== 'string' || text.trim() === '') return '内容为空';
 	if (!balances(text)) return '括号不配对';
+	// Balanced braces are not enough: a description with a raw newline compiles
+	// nowhere but still balances, so the stripped module is parsed here.
+	if (!parsesAsModule(text)) return '语法无法解析（字符串里可能有裸换行或未转义的引号）';
 	// The pack entry registers through game.import and must not have a default export.
 	if (name !== 'index.js' && !/export\s+default/.test(text)) return '缺少 export default';
 	if (name === 'skill.js') {
@@ -2401,7 +2433,7 @@ async function autoPinyin(ctx, route, name, signal) {
 				const total = loadUsage(ctx.logger);
 				return { ...total, hitRate: cacheHitRate(total) };
 			})(),
-			pluginVersion: PLUGIN_VERSION,
+			pluginVersion: pluginVersion(),
 			records: workspace === null ? [] : listRecords(workspace, ctx.logger).map(recordMeta),
 			draft: loadDraft(),
 			draftPortrait: isFile(draftPortraitPath()),
@@ -2602,6 +2634,21 @@ async function autoPinyin(ctx, route, name, signal) {
 			steps.push(registered.reason);
 		}
 		steps.push('游戏里需要刷新/重开，并在「菜单 → 武将」里确认该包已开启，新武将才会出现');
+		// A built game reads dist/, not the source that was just patched.
+		const distFile = join(settings.nonameRoot, 'dist', 'character', `${pack}.js`);
+		if (isFile(distFile)) {
+			let built = '';
+			try {
+				built = readFileSync(distFile, 'utf8');
+			} catch {
+				built = '';
+			}
+			steps.push(
+				built.includes(characterId)
+					? `构建产物 dist/character/${pack}.js 里已经有 ${characterId}`
+					: `检测到你在用构建产物：dist/character/${pack}.js 里还没有 ${characterId}，需要用启动器 [2]「构建并预览」或 [3]「仅重建」，或者改用 [1] 开发模式`,
+			);
+		}
 		return { packDir: target, charId: characterId, packageRegistered, steps, backupDir, mode, packId: pack };
 	};
 

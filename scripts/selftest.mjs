@@ -179,6 +179,20 @@ const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
 const portrait = __internal.parseDataUrl(png);
 check('解析出 1x1 PNG', __internal.pngSize(portrait.buffer)?.width === 1, JSON.stringify(__internal.pngSize(portrait.buffer)));
 
+console.log('7.5) 多行技能描述要正确转义');
+const multiline = __internal.normalizeForm({
+	name: '换行将',
+	pinyin: ['huan', 'hang', 'jiang'],
+	sex: 'male',
+	group: 'qun',
+	hp: 4,
+	packName: 'nl',
+	skills: [{ name: '多行', description: '第一行\n第二行 “引号” 与 "双引号"', categories: ['normal'] }],
+});
+const multilineBuilt = __internal.synthesizeFiles(multiline.form);
+check('带换行的 translate.js 仍能编译', __internal.parsesAsModule(multilineBuilt.files['translate.js']));
+check('换行被转义成字面量 \\n', multilineBuilt.files['translate.js'].includes('第一行\\n第二行'), 'missing escape');
+
 console.log('8) 模型回复的容错解析');
 const packed = {
 	'character.js': 'export default { x: { sex: "male" } };\n',
