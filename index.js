@@ -3257,6 +3257,7 @@ function registerTools(ctx, handle) {
 		async execute() {
 			const state = handle.state();
 			const lines = [
+				`插件：v${pluginVersion()}`,
 				`工作区：${state.workspace.ready ? state.workspace.path : '未选择（面板里先选工作区）'}`,
 				`记录：制作中 ${state.workspace.counts.working} / 历史 ${state.workspace.counts.history} / 收藏 ${state.workspace.counts.favorites}`,
 				`无名杀源码：${state.nonameRoot}（${state.nonameFound ? '可用' : '未找到'}）`,
