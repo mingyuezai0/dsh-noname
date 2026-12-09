@@ -2436,27 +2436,6 @@ function pngSize(buffer) {
 /* Install into the Noname checkout                                           */
 /* -------------------------------------------------------------------------- */
 
-/** @returns the pack directory path inside the checkout. */
-function packTarget(nonameRoot, pack) {
-	return join(nonameRoot, 'apps', 'core', 'character', pack);
-}
-
-/** Insert the pack into `game/package.js` when missing. */
-function registerPackage(nonameRoot, pack, packTitle) {
-	const file = join(nonameRoot, 'apps', 'core', 'game', 'package.js');
-	if (!isFile(file)) return { registered: false, reason: '没有找到 apps/core/game/package.js' };
-	let text = readFileSync(file, 'utf8');
-	if (new RegExp(`^\\s*${pack}\\s*:`, 'm').test(text)) return { registered: true, reason: '包名已存在，未改动' };
-	const anchor = /character:\s*\{/;
-	const match = anchor.exec(text);
-	if (match === null) return { registered: false, reason: 'package.js 里没有 character 表' };
-	const insertAt = text.indexOf('{', match.index) + 1;
-	const line = `\n\t\t${pack}: "${packTitle}",`;
-	text = `${text.slice(0, insertAt)}${line}${text.slice(insertAt)}`;
-	writeFileSync(file, text, 'utf8');
-	return { registered: true, reason: '已写入 package.js' };
-}
-
 /* -------------------------------------------------------------------------- */
 /* Route                                                                      */
 /* -------------------------------------------------------------------------- */
@@ -2789,12 +2768,13 @@ async function autoPinyin(ctx, route, name, signal) {
 	/**
 	 * Put one record into the Noname checkout.
 	 *
-	 * A pack this plugin created is overwritten file by file; a pack that
-	 * already ships with the engine (DIY and friends) gets the character,
-	 * skills, texts and pinyin spliced into its own modules, with backups.
+	 * The character, skills, texts and pinyin are spliced into a pack that
+	 * already ships with the engine (DIY by default), with backups; a pack that
+	 * does not exist is never created, because a fresh directory would show up
+	 * as an extra side-bar pack.
 	 * @param record - a record as returned by `findRecord`.
-	 * @param options - `{ packId?: string, portraitJpeg?: string, mode?: 'auto'|'append'|'replace' }`.
-	 * @returns `{ packDir, charId, packageRegistered, steps, backupDir, mode }`.
+	 * @param options - `{ packId?: string, portraitJpeg?: string }`.
+	 * @returns `{ packDir, charId, packageRegistered, steps, backupDir, mode, packId }`.
 	 */
 	const installRecord = (record, options = {}) => {
 		if (settings.nonameRoot === '' || !existsSync(join(settings.nonameRoot, 'apps', 'core'))) {
@@ -2802,38 +2782,31 @@ async function autoPinyin(ctx, route, name, signal) {
 				`没有找到无名杀源码目录（当前：${settings.nonameRoot === '' ? '未设置' : settings.nonameRoot}）；在面板顶部选择或填写源码目录后再试`,
 			);
 		}
-		const pack = idSafe(options.packId ?? options.packName ?? record.ids?.pack ?? record.form?.packName);
-		if (pack === '') throw new ForgeError('包名不合法');
-		const target = packTarget(settings.nonameRoot, pack);
-		const existing = existsSync(target) && isFile(join(target, 'character.js'));
-		const marked = isFile(join(target, '_dsh-noname.json'));
-		// A pack without our marker belongs to the engine (DIY and friends):
-		// overwriting it would wipe shipped content, so entries are spliced in.
-		const mode = options.mode ?? (existing ? (marked ? 'replace' : 'append') : 'replace');
-		const steps = [];
-		let backupDir = '';
-		if (mode === 'append') {
-			const files = {};
-			for (const name of PACK_FILES) {
-				const file = join(record.__dir, name);
-				if (isFile(file)) files[name] = readFileSync(file, 'utf8');
-			}
-			const appended = appendToExistingPack(settings.nonameRoot, pack, record, files, ctx.logger);
-			steps.push(...appended.steps);
-			backupDir = appended.backupDir;
-			steps.push(...completeGeneratedPack(join(settings.nonameRoot, 'apps', 'core', 'character', pack), record, backupDir));
-		} else {
-			mkdirSync(target, { recursive: true });
-			for (const name of PACK_FILES) {
-				const source = join(record.__dir, name);
-				if (!isFile(source)) continue;
-				cpSync(source, join(target, name));
-				steps.push(`已写入 character/${pack}/${name}`);
-			}
-			// The marker tells a later install that this directory is ours to overwrite.
-			writeJson(join(target, '_dsh-noname.json'), { recordId: record.id, name: record.name, version: displayVersion(record) });
-			steps.push(...completeGeneratedPack(target, record, ''));
+		const characterRoot = join(settings.nonameRoot, 'apps', 'core', 'character');
+		const hasPack = (id) => id !== '' && isFile(join(characterRoot, id, 'character.js'));
+		const wanted = idSafe(options.packId ?? options.packName ?? record.ids?.pack ?? record.form?.packName);
+		// This plugin only adds to packs the game already has: a new directory
+		// would appear as another side-bar pack, so DIY is the fallback instead.
+		const pack = hasPack(wanted) ? wanted : hasPack('diy') ? 'diy' : '';
+		if (pack === '') {
+			throw new ForgeError(
+				wanted === ''
+					? '没有可用的包：无名杀目录里连 diy（DIY）包都不存在'
+					: `没有 ${wanted} 这个包，目录里也没有 diy（DIY）包：只能装进游戏里已有的包`,
+			);
 		}
+		const target = join(characterRoot, pack);
+		const steps = [];
+		if (wanted !== '' && pack !== wanted) steps.push(`目录里没有 ${wanted} 这个包，已改为装进 ${pack}`);
+		const files = {};
+		for (const name of PACK_FILES) {
+			const file = join(record.__dir, name);
+			if (isFile(file)) files[name] = readFileSync(file, 'utf8');
+		}
+		const appended = appendToExistingPack(settings.nonameRoot, pack, record, files, ctx.logger);
+		steps.push(...appended.steps);
+		const backupDir = appended.backupDir;
+		steps.push(...completeGeneratedPack(target, record, backupDir));
 		const characterId = String(record.ids?.character ?? record.form?.characterId ?? '');
 		const jpeg = typeof options.portraitJpeg === 'string' && options.portraitJpeg !== '' ? options.portraitJpeg : null;
 		const portrait = join(record.__dir, 'portrait.png');
@@ -2849,14 +2822,7 @@ async function autoPinyin(ctx, route, name, signal) {
 				steps.push(`已写入 image/character/${characterId}.jpg`);
 			}
 		}
-		let packageRegistered = true;
-		if (mode === 'append') {
-			steps.push(`${pack} 包本来就已登记，无需改 package.js`);
-		} else {
-			const registered = registerPackage(settings.nonameRoot, pack, `${record.name}包`);
-			packageRegistered = registered.registered;
-			steps.push(registered.reason);
-		}
+		steps.push(`${pack} 包本来就已登记，无需改 package.js`);
 		steps.push('游戏里需要刷新/重开，并在「菜单 → 武将」里确认该包已开启，新武将才会出现');
 		// A built game reads dist/, not the source that was just patched.
 		const distFile = join(settings.nonameRoot, 'dist', 'character', `${pack}.js`);
@@ -2873,7 +2839,7 @@ async function autoPinyin(ctx, route, name, signal) {
 					: `检测到你在用构建产物：dist/character/${pack}.js 里还没有 ${characterId}，需要用启动器 [2]「构建并预览」或 [3]「仅重建」，或者改用 [1] 开发模式`,
 			);
 		}
-		return { packDir: target, charId: characterId, packageRegistered, steps, backupDir, mode, packId: pack };
+		return { packDir: target, charId: characterId, packageRegistered: true, steps, backupDir, mode: 'append', packId: pack };
 	};
 
 	/**
@@ -3640,7 +3606,7 @@ function registerTools(ctx, handle) {
 				id: { type: 'string', description: '记录 id' },
 				status: { type: 'string', enum: ['working', 'history', 'favorite'], description: '目标状态' },
 				hint: { type: 'string', description: 'optimize 时这一轮要修的点，留空则让模型自查' },
-				packId: { type: 'string', description: 'install 时要装进的包（如 diy）；省略则用记录自己的包' },
+				packId: { type: 'string', description: 'install 时要装进的包（游戏里已有的包，如 diy）；省略则装进记录自己的包，该包不存在时落回 diy' },
 			},
 			required: ['action'],
 			additionalProperties: false,
@@ -3690,7 +3656,7 @@ function registerTools(ctx, handle) {
 			if (input.action === 'install') {
 				const out = handle.install(record, { packId: typeof input.packId === 'string' ? input.packId : undefined });
 				return [
-					`已安装：${record.name} → ${out.packId}（${out.mode === 'append' ? '追加进已有包' : '写入独立包'}）`,
+					`已安装：${record.name} → ${out.packId}（追加进已有包）`,
 					...(out.steps ?? []).map((line) => `- ${line}`),
 					out.backupDir === '' ? '' : `备份：${out.backupDir}`,
 				]

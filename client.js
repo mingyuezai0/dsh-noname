@@ -204,10 +204,7 @@ window.__ModuleLoader__.load({
 			fieldPinyinPlaceholder: 'shi, yan, wu, jiang',
 			fieldPinyinHint: '可选，逗号分隔；留空由 AI 自动识别（含姓氏多音字）。',
 			fieldPack: '添加到包',
-			fieldPackPlaceholder: 'shiyan',
-			fieldPackHint: '默认追加到 DIY 包；也可以选其它已有包，或新建一个包。',
-			fieldPackNew: '新建包…',
-			fieldPackNewName: '新包名（小写字母）',
+			fieldPackHint: '只追加到游戏里已有的包，默认 DIY；选别的侧边栏包就是把武将加进那个包，不会新建包。',
 			fieldPackNone: '（未识别到无名杀目录，生成后仍可手动安装）',
 			fieldSex: '性别',
 			fieldGroup: '势力',
@@ -450,10 +447,7 @@ window.__ModuleLoader__.load({
 			fieldPinyinPlaceholder: 'shi, yan, wu, jiang',
 			fieldPinyinHint: 'Optional, comma separated; filled by AI when empty (surname readings included).',
 			fieldPack: 'Add to pack',
-			fieldPackPlaceholder: 'shiyan',
-			fieldPackHint: 'Appended to DIY by default; pick another pack or create a new one.',
-			fieldPackNew: 'New pack…',
-			fieldPackNewName: 'New pack id (lowercase)',
+			fieldPackHint: 'Adds to a pack the game already has, DIY by default; picking another side-bar pack appends to it and never creates a new pack.',
 			fieldPackNone: '(No Noname checkout found; you can still install later.)',
 			fieldSex: 'Gender',
 			fieldGroup: 'Kingdom',
@@ -965,7 +959,6 @@ window.__ModuleLoader__.load({
 			maxHp: '4',
 			hujia: '0',
 			packName: '',
-			packNewName: '',
 			autoInstall: false,
 			skills: [emptySkill()],
 		});
@@ -993,8 +986,7 @@ window.__ModuleLoader__.load({
 		 */
 		const toPayload = (form, defaultPack) => {
 			const chosen = String(form.packName ?? '').trim();
-			const custom = String(form.packNewName ?? '').trim();
-			const packName = chosen === '__new__' ? custom : chosen === '' ? String(defaultPack ?? '') : chosen;
+			const packName = chosen === '' ? String(defaultPack ?? 'diy') : chosen;
 			return {
 				name: form.name.trim(),
 				prefix: form.prefix.trim(),
@@ -1971,8 +1963,11 @@ window.__ModuleLoader__.load({
 			const packList = asList(packInfo.packs).filter((pack) => pack !== null && typeof pack === 'object');
 			const packSuggested = asText(packInfo.suggested, 'diy');
 			const packChosen = String(form.packName ?? '').trim();
-			const packKnown = packList.some((pack) => pack.id === packChosen) || packList.length === 0;
-			const packValue = packChosen === '__new__' ? '__new__' : packChosen === '' ? (packList.some((pack) => pack.id === packSuggested) ? packSuggested : '') : packKnown ? packChosen : '__new__';
+			const packHas = (id) => packList.some((pack) => pack.id === id);
+			// The forge only adds to a pack the game already has, so the picker has
+			// no "create one" entry: DIY is the default, everything else is a pack
+			// that already shows up in the game's side bar.
+			const packValue = packHas(packChosen) ? packChosen : packHas(packSuggested) ? packSuggested : (packList[0]?.id ?? '');
 
 			const addSkill = () => {
 				if (form.skills.length >= MAX_SKILLS) return;
@@ -2075,20 +2070,7 @@ window.__ModuleLoader__.load({
 													`${asText(pack.title, pack.id)} · ${pack.id}${Number(pack.count) > 0 ? ` · ${pack.count}` : ''}`,
 												),
 											)),
-									packValue !== '' && packValue !== '__new__' && !packList.some((pack) => pack.id === packValue)
-										? h('option', { key: packValue, value: packValue }, packValue)
-										: null,
-									h('option', { key: '__new__', value: '__new__' }, t('fieldPackNew')),
 								),
-								packValue === '__new__'
-									? input('nn-input', {
-											type: 'text',
-											value: form.packNewName,
-											placeholder: t('fieldPackPlaceholder'),
-											title: t('fieldPackNewName'),
-											onChange: (event) => update({ packNewName: event.target.value }),
-										})
-									: null,
 							),
 						),
 					),

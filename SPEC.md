@@ -181,14 +181,13 @@ dsh-noname/
 ### GET `/packs`
 列出源码里的武将包，供「添加到包」下拉使用：
 `{ ok, nonameRoot, nonameFound, suggested: "diy", packs: [{ id, title, count, generated }] }`。
-`generated` 为真表示这个目录是本插件写的（带 `_dsh-noname.json` 标记，可以整包覆盖）。
+`suggested` 固定为 `diy`（没有 DIY 时退化为空字符串）。`generated` 为真表示该目录带着本插件历史版本写下的 `_dsh-noname.json` 标记，仅供展示用。
 
-### POST `/install` `{ "id", "packId"?: string, "portraitJpeg"?: string, "mode"?: "auto"|"append"|"replace" }`
-- `packId` 省略时用记录自己的包。
-- 目标目录不存在 → 写入五个文件 + `_dsh-noname.json` 标记 + 在 `game/package.js` 登记。
-- 目标目录存在且有标记 → 视为本插件的包，整包覆盖。
-- 目标目录存在但**没有**标记（引擎自带的包，如 `diy`）→ **追加**：把角色 / 技能 / 文案 / 拼音分别拼进该包的对象字面量里，改动前把原文件备份到 `dsh-noname/backups/<时间>-<包名>/`；追加后做括号与「能否编译」双重校验，任一失败就整体还原并报错。
-- 返回 `{ ok, packDir, charId, packageRegistered, steps, backupDir, mode, packId }`。
+### POST `/install` `{ "id", "packId"?: string, "portraitJpeg"?: string }`
+- 只装进**源码里已有**的包：`packId` 省略时用记录自己的包；该包不存在（或包名不合法）时落回 `diy`，并在 `steps` 里说明。没有 `diy` 也不存在时返回 400。从不新建包目录，也不改 `game/package.js`。
+- 追加：把角色 / 技能 / 文案 / 拼音分别拼进该包的对象字面量里，改动前把原文件备份到 `dsh-noname/backups/<时间>-<包名>/`；追加后做括号与「能否编译」双重校验，任一失败就整体还原并报错。同一个角色 id 已存在时直接报错。
+- 同时把立绘写成 `apps/core/image/character/<角色id>.jpg`。
+- 返回 `{ ok, packDir, charId, packageRegistered, steps, backupDir, mode: "append", packId }`。
 
 ### POST `/optimize` `{ "id": "<来源记录id>", "hint"?: string, "autoInstall"?: boolean }`
 与 `/generate` 一样**立即返回任务**（`{ ok, job: JobBrief }`，`job.kind === 'optimize'`），用 `GET /job?id=` 取结果。

@@ -281,16 +281,33 @@ try {
 	check('迭代版仍在', afterPrune.some((item) => item.id === 'lineage-iter'));
 	check('迭代版带上父版本号', afterPrune.find((item) => item.id === 'lineage-iter')?.parentVersion === '1.0');
 
-	console.log('8) 安装到无名杀');
+	console.log('8) 安装到无名杀（只追加到已有包，默认 diy）');
+	// The forge never creates a pack directory: it splices into what the game
+	// already ships, so DIY is seeded here like a real checkout would have it.
+	const diyDir = join(nonameRoot, 'apps', 'core', 'character', 'diy');
+	const seedDiy = () => {
+		mkdirSync(diyDir, { recursive: true });
+		writeFileSync(join(diyDir, 'character.js'), 'const characters = {};\n\nexport default characters;\n', 'utf8');
+		writeFileSync(
+			join(diyDir, 'skill.js'),
+			'const skills = {\n\told_skill: {\n\t\tenable: "phaseUse",\n\t\tasync content(event, trigger, player) {\n\t\t\tawait player.draw();\n\t\t},\n\t},\n};\n\nexport default skills;\n',
+			'utf8',
+		);
+		writeFileSync(join(diyDir, 'translate.js'), 'const translates = {\n\told_skill: "旧",\n};\n\nexport default translates;\n', 'utf8');
+		writeFileSync(join(diyDir, 'pinyin.js'), 'const pinyins = {};\n\nexport default pinyins;\n', 'utf8');
+	};
+	seedDiy();
+	const packageBefore = readFileSync(join(nonameRoot, 'apps', 'core', 'game', 'package.js'), 'utf8');
 	const installed = await call('install', { method: 'POST', body: { id: recordId } });
 	check('安装返回步骤', installed.status === 200 && (installed.json?.steps ?? []).length > 2, JSON.stringify(installed.json).slice(0, 240));
-	const packDir = join(nonameRoot, 'apps', 'core', 'character', 'cstest');
-	check('包目录写入五个文件', existsSync(join(packDir, 'index.js')) && existsSync(join(packDir, 'skill.js')));
+	check('记录自己的包不存在时落回 diy', installed.json?.packId === 'diy' && installed.json?.mode === 'append', JSON.stringify({ packId: installed.json?.packId, mode: installed.json?.mode }));
+	check('没有新建包目录', !existsSync(join(nonameRoot, 'apps', 'core', 'character', 'cstest')));
+	check('角色被追加进 diy/character.js', readFileSync(join(diyDir, 'character.js'), 'utf8').includes('cstest_ceshi'));
 	check('立绘写入 image/character', existsSync(join(nonameRoot, 'apps', 'core', 'image', 'character', 'cstest_ceshi.jpg')));
 	const packageText = readFileSync(join(nonameRoot, 'apps', 'core', 'game', 'package.js'), 'utf8');
-	check('package.js 登记了包名', /cstest:\s*"测试武将包"/.test(packageText), packageText);
-	const installedAgain = await call('install', { method: 'POST', body: { id: recordId } });
-	check('重复安装幂等', installedAgain.status === 200 && !/cstest:\s*"测试武将包",[\s\S]*cstest:\s*"测试武将包"/.test(readFileSync(join(nonameRoot, 'apps', 'core', 'game', 'package.js'), 'utf8')));
+	check('package.js 没有被改动', packageText === packageBefore, packageText);
+	const installedAgain = await call('install', { method: 'POST', body: { id: recordId, packId: 'diy' } });
+	check('同一个武将重复安装会被拦下', installedAgain.status !== 200 && /已经有/.test(String(installedAgain.json?.error ?? '')), JSON.stringify(installedAgain.json).slice(0, 200));
 
 	console.log('8.5) 自动识别源码目录、模型列表、自动安装、用量统计');
 	const detected = await call('detect', { method: 'POST', body: { path: workspace } });
@@ -314,7 +331,11 @@ try {
 		autoJob?.status === 'done' && Array.isArray(autoJob.result?.installed?.steps) && autoJob.result.installed.steps.length > 2,
 		JSON.stringify(autoJob?.result?.installed ?? autoJob).slice(0, 240),
 	);
-	check('自动安装写入了包目录', existsSync(join(nonameRoot, 'apps', 'core', 'character', 'autopack', 'skill.js')));
+	check(
+		'自动安装也落进已有包（默认 diy）',
+		autoJob?.result?.installed?.packId === 'diy' && !existsSync(join(nonameRoot, 'apps', 'core', 'character', 'autopack', 'skill.js')),
+		JSON.stringify({ packId: autoJob?.result?.installed?.packId, steps: autoJob?.result?.installed?.steps }).slice(0, 240),
+	);
 	const usageState = (await call('state')).json?.usage;
 	check(
 		'累计用量的结构可用',
@@ -335,16 +356,8 @@ try {
 	await call('settings', { method: 'POST', body: { nonameRoot } });
 
 	console.log('8.6) 列包与追加到已有包（DIY）');
-	const diyDir = join(nonameRoot, 'apps', 'core', 'character', 'diy');
-	mkdirSync(diyDir, { recursive: true });
-	writeFileSync(join(diyDir, 'character.js'), 'const characters = {};\n\nexport default characters;\n', 'utf8');
-	writeFileSync(
-		join(diyDir, 'skill.js'),
-		'const skills = {\n\told_skill: {\n\t\tenable: "phaseUse",\n\t\tasync content(event, trigger, player) {\n\t\t\tawait player.draw();\n\t\t},\n\t},\n};\n\nexport default skills;\n',
-		'utf8',
-	);
-	writeFileSync(join(diyDir, 'translate.js'), 'const translates = {\n\told_skill: "旧",\n};\n\nexport default translates;\n', 'utf8');
-	writeFileSync(join(diyDir, 'pinyin.js'), 'const pinyins = {};\n\nexport default pinyins;\n', 'utf8');
+	// Reset DIY so this section starts from a pack that only holds `old_skill`.
+	seedDiy();
 	const packList = await call('packs');
 	check('能列出源码里的包', (packList.json?.packs ?? []).some((pack) => pack.id === 'diy'), JSON.stringify(packList.json?.packs));
 	check('默认建议 DIY', packList.json?.suggested === 'diy', String(packList.json?.suggested));
