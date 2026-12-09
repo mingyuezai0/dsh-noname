@@ -1,15 +1,15 @@
 # 无名杀技能参考库 · 人读摘要（v2 细分版）
 
-> 由 `scripts/build-library.mjs` 扫描 `D:\deepseek project\无名杀\noname` 自动生成（2026-12-09T07:01:04.255Z）。
-> 27 个包 / 66 个技能文件 / 5887 条技能定义，其中 5390 条有 `_info` 描述；机器可读版本见 `library/reference.json`（v2，16 类 / 40 个细分标签 / 时机矩阵 60 行 / 源码 2000 条 / 片段 35 段 / 索引 5887 条）。
-> 本文件里的每个数字都取自同一份 JSON，重跑脚本会同步刷新。
+> 扫描 `D:\deepseek project\无名杀\原版无名杀\noname` 离线生成（2026-12-09T13:03:15.358Z），随插件一起分发，运行时不需要源码目录。
+> 26 个包 / 65 个技能文件 / 5885 条技能定义，其中 5388 条有 `_info` 描述；机器可读版本见 `library/reference.json`（v2，16 类 / 40 个细分标签 / 时机矩阵 60 行 / 源码 2000 条 / 片段 35 段 / 索引 5885 条）。
+> 本文件里的每个数字都取自同一份 JSON。
 
 ## 一、分类目录（16 类）
 
 | 类别 | id | kind | 数量 | 一句话 | 典型范例 |
 | --- | --- | --- | ---: | --- | --- |
-| 普通技 | `normal` | default | 4241 | 普通技 = 没有官方标记，靠 trigger/enable 决定结构。描述里不写「锁定技／限定技／觉醒技」这类前缀，代码里照样可能是触发技或主动技；引擎不特殊处理，所有限制都靠自己写 filter/content。 | 救陷(dcctjiuxian)、风影(dcfengying)、示烈(dcshilie) |
-| 锁定技 | `lock` | marker | 2295 | 描述含「锁定技」或 forced:true 且没有 enable/usable 的选择入口；效果强制生效，玩家不能选择是否发动，只能被动承受。做「这个人一定会这样做」的性格化技能时首选。 | 豹变(baobian)、佛宗(dcfozong)、融火(dcsbronghuo) |
+| 普通技 | `normal` | default | 4239 | 普通技 = 没有官方标记，靠 trigger/enable 决定结构。描述里不写「锁定技／限定技／觉醒技」这类前缀，代码里照样可能是触发技或主动技；引擎不特殊处理，所有限制都靠自己写 filter/content。 | 救陷(dcctjiuxian)、截路(dcsbjielu)、示烈(dcshilie) |
+| 锁定技 | `lock` | marker | 2294 | 描述含「锁定技」或 forced:true 且没有 enable/usable 的选择入口；效果强制生效，玩家不能选择是否发动，只能被动承受。做「这个人一定会这样做」的性格化技能时首选。 | 豹变(baobian)、佛宗(dcfozong)、融火(dcsbronghuo) |
 | 主公技 | `zhu` | marker | 109 | 描述含「主公技」或 zhuSkill:true；只有该角色的主公身份才完整生效，通常让同势力角色响应，形成「主公—臣子」的配合。 | 拒谏(dcjujian)、天承(dcsbtiancheng)、豪首(starhaoshou) |
 | 觉醒技 | `awake` | marker | 119 | 描述含「觉醒技」或代码带 juexingji:true（旧写法为 init + mark + skillAnimation）；条件满足时一次性永久变身（加体力上限、换技能、加技能）。 | 谋逞(moucheng)、背水(beishui)、仇决(choujue) |
 | 限定技 | `limited` | marker | 346 | 描述含「限定技」或代码带 limited:true（旧写法为 mark + usable 且不可重置）；一局只能发动有限次（多为 1 次），威力大、时机要自己把握。 | 诏缚(xinzhaofu)、砥贤(dcdixian)、许身(xinfu_xushen) |
@@ -19,10 +19,10 @@
 | 阵法技 | `formation` | marker | 308 | 描述含「阵法技」，或在代码里用 formation / frequent 表达的阵法类频繁触发；围绕站位、攻击范围、相邻关系做持续效果。源码里这类技能多以 frequent:true 的频繁触发实现。 | 祈禳(qirang)、潜袭(reqianxi)、华衣(dchuayi) |
 | 持恒技 | `persist` | marker | 73 | 描述含「持恒技」或 persistSkill / equipSkill 常驻；技能一旦获得就长期存在，不随回合或阶段消失，典型是装备技。 | 无回(lxwuhui)、决进(lxjuejin)、蘸金(olzhanjin) |
 | 衍生技 | `derivation` | marker | 400 | 描述含「衍生技」或有 derivation 字段；由主技能派生出来的子技能，玩家不能直接获得，只在特定条件下临时挂上。 | 许身(xinfu_xushen)、奋恚(dcfenhui)、肃身(dcsbsushen) |
-| 触发技 | `trigger` | mechanic | 4710 | 有 trigger 字段：监听某个时机（phaseZhunbeiBegin / damageEnd / useCard …）后决定是否发动。数量最多的一类，几乎所有武将都至少有一个。 | 悲歌(beige)、备战(beizhan)、蚕食(bmcanshi) |
-| 主动技 | `active` | mechanic | 1513 | 有 enable 字段：玩家主动点击发动，常见 enable:'phaseUse'（出牌阶段）、'chooseToUse'（当作使用牌）、'chooseToRespond'（当作打出牌）。 | 精械(xinfu_jingxie)、救陷(dcctjiuxian)、砥贤(dcdixian) |
-| 阶段技 | `phase` | mechanic | 743 | enable:'phaseUse' 且带 usable 计数：出牌阶段限一次/每回合一次的标准写法，是无名杀里最常见的主动技形态。 | 救陷(dcctjiuxian)、极威(dcjiwei)、示烈(dcshilie) |
-| 全局技 | `global` | mechanic | 1850 | 技能不属于某个角色，而是对任意角色的同一时机生效（如任意角色受伤后、任意回合结束后）。引擎里没有 `global: true` 这个字段，全局技一律用 `trigger: { global: "..." }` 表达，本库按后者统计。 | 悲歌(beige)、兵祸(binghuo)、承诏(chengzhao) |
+| 触发技 | `trigger` | mechanic | 4709 | 有 trigger 字段：监听某个时机（phaseZhunbeiBegin / damageEnd / useCard …）后决定是否发动。数量最多的一类，几乎所有武将都至少有一个。 | 悲歌(beige)、备战(beizhan)、蚕食(bmcanshi) |
+| 主动技 | `active` | mechanic | 1512 | 有 enable 字段：玩家主动点击发动，常见 enable:'phaseUse'（出牌阶段）、'chooseToUse'（当作使用牌）、'chooseToRespond'（当作打出牌）。 | 精械(xinfu_jingxie)、救陷(dcctjiuxian)、砥贤(dcdixian) |
+| 阶段技 | `phase` | mechanic | 742 | enable:'phaseUse' 且带 usable 计数：出牌阶段限一次/每回合一次的标准写法，是无名杀里最常见的主动技形态。 | 救陷(dcctjiuxian)、极威(dcjiwei)、示烈(dcshilie) |
+| 全局技 | `global` | mechanic | 1849 | 技能不属于某个角色，而是对任意角色的同一时机生效（如任意角色受伤后、任意回合结束后）。引擎里没有 `global: true` 这个字段，全局技一律用 `trigger: { global: "..." }` 表达，本库按后者统计。 | 悲歌(beige)、兵祸(binghuo)、承诏(chengzhao) |
 | 装备技 | `equip` | mechanic | 69 | 有 equipSkill:true：技能绑定在装备牌上，装备在场上时才生效，离场即失效。 | 蘸金(olzhanjin)、冲应神符(gx_chongyingshenfu)、水波剑(pyzhuren_club) |
 
 说明：`marker` 类（lock/zhu/awake/limited/convert/mission/hidden/formation/persist/derivation）按官方描述标记或对应代码字段判定；`mechanic` 类（trigger/active/phase/global/equip）按代码结构归纳；`default` 类（normal）是面板默认项，表示描述里没有官方标记。
@@ -34,7 +34,7 @@
 | --- | --- | --- | ---: | --- |
 | 摸牌 | `draw` | effect | 1782 | 要补手牌、放大摸牌收益就写 player.draw；它是资源型技能最常用的入口，也能一次摸多张。 |
 | 弃牌 | `discard` | effect | 1067 | 要削对手手牌/装备，或让发动者付出弃牌代价，用 chooseToDiscard（自己）/ discardPlayerCard（别人）。 |
-| 造成伤害 | `damage` | effect | 455 | 要直接扣血就走 player.damage；带属性/来源的伤害必须传 nature 与 cards，否则后续加成与传导会算错。 |
+| 造成伤害 | `damage` | effect | 454 | 要直接扣血就走 player.damage；带属性/来源的伤害必须传 nature 与 cards，否则后续加成与传导会算错。 |
 | 回复体力 | `recover` | effect | 520 | 救人、续航用 player.recover；记得在 filter 里挡住已满体力的目标，避免白发动。 |
 | 失去体力 | `loseHp` | effect | 434 | 做代价或纯负面用 loseHp（不可闪避、不走伤害结算），与 damage 的语义完全不同。 |
 | 获得牌 | `gain` | effect | 1129 | 把牌拿到手（含从弃牌堆、他人区域）用 gain/gainPlayerCard，和「摸牌」的触发链不一样。 |
@@ -55,19 +55,19 @@
 | 受伤后 | `damageEnd` | trigger | 438 | 「当你受到伤害后」是最常见的防御触发点，用 damageEnd 才能拿到最终伤害值。 |
 | 造成伤害后 | `damageSource` | trigger | 268 | 「你造成伤害后」用 source: 'damageSource'，注意属性伤害与铁索传导也会走到这里。 |
 | 用牌后 | `useCardAfter` | trigger | 360 | 「你使用牌后」用 useCardAfter；此时牌已结算完，适合追加效果。 |
-| 成为目标时 | `useCardToTargeted` | trigger | 236 | 「当你成为牌的目标时」用 useCardToTargeted，可改判、取消目标或提前给牌。 |
+| 成为目标时 | `useCardToTargeted` | trigger | 235 | 「当你成为牌的目标时」用 useCardToTargeted，可改判、取消目标或提前给牌。 |
 | 准备阶段开始 | `phaseZhunbeiBegin` | trigger | 405 | 准备阶段开始时做资源积累、持续伤害或状态检查，是回合内第一枪。 |
 | 结束阶段开始 | `phaseJieshuBegin` | trigger | 430 | 结束阶段开始时做收尾：弃牌、给牌、结算本回合的账。 |
 | 出牌阶段开始 | `phaseUseBegin` | trigger | 291 | 出牌阶段开始时给一次性增益/限制，例如本阶段杀无距离限制。 |
 | 失去牌后 | `loseAfter` | trigger | 387 | 「当你失去牌后」用 loseAfter，注意区分弃置/被拿/使用，靠 trigger.type 判断。 |
 | 获得牌后 | `gainAfter` | trigger | 288 | 「当你获得牌后」用 gainAfter，可做二次转化或记录花色。 |
 | 判定后 | `judgeEnd` | trigger | 41 | 「判定后」改写判定结果或按花色结算，是判定流的第二段。 |
-| 濒死与死亡 | `dying` | trigger | 349 | 濒死/死亡时触发（dying、dyingAfter、die），做救援、遗言、亡语与离场结算。 |
+| 濒死与死亡 | `dying` | trigger | 348 | 濒死/死亡时触发（dying、dyingAfter、die），做救援、遗言、亡语与离场结算。 |
 | 轮次开始 | `roundStart` | trigger | 97 | 每轮开始（roundStart）结算的全局节奏技能，用来刷新「每轮限一次」的资源。 |
 | 登场 | `enterGame` | trigger | 226 | 登场/换将时（enterGame）初始化标记、给初始牌，属于一次性开局钩子。 |
 | 分阶段结算 | `multiStage` | structure | 235 | 一次发动要分几步、每一步都要重新问一次目标或选择时，用 `.step()` 链式分段（或 step 计数），别把 content 写成一大坨。 |
 | 连锁触发 | `chain` | structure | 90 | 技能再触发技能（useSkill/_trigger）时要防递归、理清结算顺序，否则容易死循环或重复结算。 |
-| 子技能 | `subSkill` | structure | 2190 | 主技能挂 subSkill：装备、变身、临时能力都用它，技能随来源进出自动挂载/卸载。 |
+| 子技能 | `subSkill` | structure | 2189 | 主技能挂 subSkill：装备、变身、临时能力都用它，技能随来源进出自动挂载/卸载。 |
 | 团队光环 | `teamAura` | structure | 784 | 对同势力或整队持续生效要写 global 触发 + group/座位过滤，作用域必须显式写死。 |
 | 多选项 | `choice` | structure | 1394 | 「选择一项」用 chooseControl / chooseButton / chooseBool，选项文案与 AI 排序都要写。 |
 | 代价+效果 | `costThenContent` | structure | 1337 | 有代价的触发技一律拆 cost（做选择）与 content（出结果），中间用 event.result 传参。 |
@@ -102,7 +102,7 @@
 
 ## 四、每类制作要点
 
-### 普通技（`normal`，4241 条）
+### 普通技（`normal`，4239 条）
 
 - 先定结构再写文案：有 trigger 就是触发技、有 enable 就是主动技；官方标记只影响面板分类，不改变引擎行为。
 - 没有标记就不会被特殊处理（不 forced、不会一次耗尽、不会被折叠），发动条件、次数上限、失效时机都要自己写。
@@ -110,7 +110,7 @@
 - 普通技是兜底类，与 trigger／active／phase／global／equip 同时命中时以那些结构类别为准，normal 只做统计与面板默认项。
 - 关键字段：`无官方标记前缀` · `trigger / enable 决定结构` · `filter + cost + content` · `normal 与结构类共存时被剔除`
 
-### 锁定技（`lock`，2295 条）
+### 锁定技（`lock`，2294 条）
 
 - 锁定技没有「你可以」，所以不要写 cost 里的可取消选择，直接 content 生效即可。
 - 把限制写成 filter（何时生效），把结果写成 content（生效什么），不要在一个函数里混着判断。
@@ -190,7 +190,7 @@
 - 衍生技也要写 _info，否则在技能详情里显示为空。
 - 关键字段：`derivation: "主技能id"` · `player.addTempSkill(id, event)` · `subSkill 内定义` · `translate 里同步 _info` · `removeSkill 清理`
 
-### 触发技（`trigger`，4710 条）
+### 触发技（`trigger`，4709 条）
 
 - 三段式：trigger 定时机、cost 做选择、content 出结果。cost 里用 event.result 传参给 content。
 - 时机要挑准：Begin 早于结算，End 晚于结算；damageEnd 才能拿到最终伤害值。
@@ -198,7 +198,7 @@
 - 多个时机用数组：trigger: { player: ["phaseZhunbeiBegin", "damageEnd"] }。
 - 关键字段：`trigger: { player: "damageEnd" }` · `async cost(event, trigger, player) { event.result = ... }` · `async content(event, trigger, player)` · `filter(event, player)` · `forced: true 表示不可取消`
 
-### 主动技（`active`，1513 条）
+### 主动技（`active`，1512 条）
 
 - 主动技的最小骨架是 enable + usable + filter + async content，四件套缺一不可用。
 - chooseToUse/chooseToRespond 类要写 viewAs 或 filterCard，让引擎知道这张「虚拟牌」长什么样。
@@ -206,7 +206,7 @@
 - ai: { order, result } 决定 AI 什么时候用，不写 AI 就基本不会主动发动。
 - 关键字段：`enable: "phaseUse"` · `usable: 1` · `filter(event, player)` · `async content(event, trigger, player)` · `ai: { order: 1, result: { player: 1 } }`
 
-### 阶段技（`phase`，743 条）
+### 阶段技（`phase`，742 条）
 
 - 「出牌阶段限一次」= enable:'phaseUse' + usable:1；「每回合限一次」要在 filter 里再加回合判断。
 - usable 计数在回合结束时由引擎重置，需要跨回合累计就用 mark 自己记。
@@ -214,7 +214,7 @@
 - prompt/prompt2 决定按钮文案，写清代价与收益，AI 与玩家都靠它判断。
 - 关键字段：`enable: "phaseUse"` · `usable: 1` · `filter 判断 countCards / hasUseTarget` · `prompt2 按钮文案` · `content 里 await player.chooseToDiscard(...).forResult()`
 
-### 全局技（`global`，1850 条）
+### 全局技（`global`，1849 条）
 
 - 全局技要极其克制：它会改变所有角色的结算，写错就是全服 bug。
 - filter 里务必排除自身重复触发（event.player !== player 或加 mark 防重）。

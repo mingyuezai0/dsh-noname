@@ -26,9 +26,12 @@ dsh-noname/
   cordis.patch.yml       # insert: - id: dsh-noname  name: dsh-noname
   index.js               # Host 半（route + 生成 + 记录 + agent 工具）
   client.js              # Client 半（侧栏入口 + 主面板）
-  library/reference.json # 参考库（脚本生成，随包分发）
+  library/reference.json # 参考库（随包分发）
   library/summary.md     # 参考库的人读摘要
-  scripts/build-library.mjs
+  scripts/selftest.mjs   # Host 半纯函数自测
+  scripts/router-test.mjs # 整条路由自测
+  scripts/packkeys-check.mjs # 包 index.js 键名检查
+  scripts/boot-smoke.mjs # dist 包无浏览器冒烟测试
   docs/DETAIL.md
   locale/en.json  locale/zh.json
   icon.svg

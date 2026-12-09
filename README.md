@@ -34,10 +34,12 @@ Plugins → Add plugin → 选择 dsh-noname 目录
 dsh-noname/
   index.js                  Host 半：路由 + 生成 + 记录 + agent 工具
   client.js                 Client 半：侧栏入口与主面板
-  library/reference.json    参考库（scripts/build-library.mjs 生成）
+  library/reference.json    参考库（随包提供，离线生成）
   library/summary.md        参考库人读摘要
-  scripts/build-library.mjs 参考库构建脚本
   scripts/selftest.mjs      Host 半纯函数自测
+  scripts/router-test.mjs   整条路由自测
+  scripts/packkeys-check.mjs 包 index.js 键名检查（防 loadCharacter 崩溃）
+  scripts/boot-smoke.mjs    dist 武将包无浏览器启动冒烟测试
   docs/DETAIL.md            插件详情页正文
   SPEC.md                   Host / Client / 参考库三方接口契约
 ```
@@ -52,15 +54,15 @@ node scripts/selftest.mjs
 # 30 条上限 → 安装到临时无名杀目录 → 删除 → 错误处理
 node scripts/router-test.mjs
 
-# 重建参考库（默认扫描本机无名杀源码）
-node scripts/build-library.mjs --root "D:\deepseek project\无名杀\noname"
+# 已装进游戏的包是否会让 loadCharacter 崩溃
+node scripts/packkeys-check.mjs "D:\deepseek project\无名杀\明月杀\noname"
 ```
 
 ## 面板里的操作
 
 | 位置 | 做什么 |
 | --- | --- |
-| 顶部 | 换工作区、看参考库规模、重建参考库、看当前模型 |
+| 顶部 | 换工作区、看参考库规模、看当前模型 |
 | 制作 | 填武将信息与技能描述、勾技能类别、查相似范例、裁立绘、生成 |
 | 生成结果 | 文件树 + 代码查看器、分析结论（命中范例 / 类别 / 提示）、保存改动 |
 | 历史记录 / 收藏 | 卡片列表，继续编辑、收藏 / 取消收藏、删除、打开文件夹 |

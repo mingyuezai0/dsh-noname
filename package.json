@@ -1,8 +1,8 @@
 {
   "name": "dsh-noname",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "private": true,
-  "description": "Noname (无名杀) custom-general forge for DeepSeek Harness: a reference library distilled from 5887 engine skills, AI-assisted skill code, portrait cropping, background jobs, drafts, history, favorites and versioned optimization.",
+  "description": "Noname (无名杀) custom-general forge for DeepSeek Harness: a reference library distilled from thousands of engine skills, AI-assisted skill code, portrait cropping, background jobs, drafts, history, favorites and versioned optimization.",
   "author": {
     "name": "mingyuezai0",
     "url": "https://github.com/mingyuezai0"
@@ -28,9 +28,10 @@
     "cordis.patch.yml",
     "library/reference.json",
     "library/summary.md",
-    "scripts/build-library.mjs",
     "scripts/selftest.mjs",
     "scripts/router-test.mjs",
+    "scripts/packkeys-check.mjs",
+    "scripts/boot-smoke.mjs",
     "locale/*.json",
     "docs",
     "README.md",

@@ -119,9 +119,6 @@ window.__ModuleLoader__.load({
 			libSkills: '{count} 个技能',
 			libCats: '{count} 个分类',
 			libVersion: '插件 v{version}',
-			libRebuild: '重建参考库',
-			libRebuilding: '正在重建参考库…已用时 {sec} 秒',
-			libRebuilt: '参考库已重建。',
 			libMissing: '参考库缺失，匹配与生成会退化为内置模板。',
 			libNotFound: '没有找到无名杀源码目录，安装功能不可用，其余功能照常。',
 			libRootSave: '保存目录',
@@ -368,9 +365,6 @@ window.__ModuleLoader__.load({
 			libSkills: '{count} skills',
 			libCats: '{count} categories',
 			libVersion: 'plugin v{version}',
-			libRebuild: 'Rebuild library',
-			libRebuilding: 'Rebuilding the library… {sec}s',
-			libRebuilt: 'Library rebuilt.',
 			libMissing: 'Reference library missing; matching and generation fall back to built-in templates.',
 			libNotFound: 'Noname source not found: installing is unavailable, everything else works.',
 			libRootSave: 'Save path',
@@ -2876,8 +2870,6 @@ window.__ModuleLoader__.load({
 			const [packs, setPacks] = React.useState(null);
 			const [modelPick, setModelPick] = React.useState('');
 			const [switchingModel, setSwitchingModel] = React.useState(false);
-			const [rebuilding, setRebuilding] = React.useState(false);
-			const [rebuildElapsed, setRebuildElapsed] = React.useState(0);
 			/** Bumped whenever the cropper must forget its image and re-seed. */
 			const [cropEpoch, setCropEpoch] = React.useState(0);
 
@@ -3192,13 +3184,6 @@ window.__ModuleLoader__.load({
 				return () => clearInterval(timer);
 			}, [job]);
 
-			// Elapsed seconds while the library rebuilds.
-			React.useEffect(() => {
-				if (!rebuilding) return undefined;
-				const timer = setInterval(() => setRebuildElapsed((current) => current + 1), 1000);
-				return () => clearInterval(timer);
-			}, [rebuilding]);
-
 			// Leaving the page stops watching; it never aborts the generation job.
 			React.useEffect(
 				() => () => {
@@ -3346,23 +3331,6 @@ window.__ModuleLoader__.load({
 				}
 				setPicking(false);
 				if (typeof path === 'string' && path !== '') await submitWorkspace(path);
-			};
-
-			const rebuildLibrary = async () => {
-				if (rebuilding) return;
-				setRebuilding(true);
-				setRebuildElapsed(0);
-				setNotice(null);
-				try {
-					await api('/library/rebuild', { body: {}, timeout: 0, signal: signal() });
-					await refresh();
-					setNotice({ tone: 'ok', text: say('libRebuilt') });
-				} catch (error) {
-					setNotice({ tone: 'error', text: readError(error) });
-				} finally {
-					setRebuilding(false);
-					setRebuildElapsed(0);
-				}
 			};
 
 			const startGenerate = async () => {
@@ -3671,13 +3639,6 @@ window.__ModuleLoader__.load({
 						? div('nn-meta', null, ...libMetas)
 						: null,
 				),
-				ready
-					? div(
-							'nn-headActions',
-							null,
-							btn('nn-btn nn-btnSmall', { disabled: rebuilding, onClick: () => void rebuildLibrary() }, rebuilding ? say('libRebuilding', { sec: rebuildElapsed }) : say('libRebuild')),
-						)
-					: null,
 			);
 
 			const libNote = libraryTotal > 0
@@ -3686,7 +3647,6 @@ window.__ModuleLoader__.load({
 						'nn-note',
 						{ 'data-tone': 'warn' },
 						span('nn-noteText', null, say('libMissing')),
-						btn('nn-btn nn-btnSmall', { disabled: rebuilding || !ready, onClick: () => void rebuildLibrary() }, rebuilding ? say('libRebuilding', { sec: rebuildElapsed }) : say('libRebuild')),
 					);
 
 			if (!ready) {

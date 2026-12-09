@@ -1417,6 +1417,113 @@ function balances(text) {
 	return stack.length === 0;
 }
 
+/**
+ * Keys a character pack may return from `game.import("character", ...)`.
+ *
+ * `init/loading` walks every key of that object and copies the entries into the
+ * matching `lib` table, so a key without a `lib` counterpart (`pinyin`,
+ * `characters`, `skills` …) throws "cannot read properties of undefined" and
+ * the whole game fails to boot.
+ */
+const PACK_KEYS = new Set([
+	'name',
+	'connect',
+	'connectBanned',
+	'character',
+	'skill',
+	'translate',
+	'pinyins',
+	'characterSort',
+	'characterFilter',
+	'characterTitle',
+	'characterIntro',
+	'dynamicTranslate',
+	'perfectPair',
+	'card',
+]);
+
+/** Misspellings models like to produce, mapped to the engine spelling. */
+const PACK_KEY_ALIASES = [
+	['pinyin', 'pinyins'],
+	['characters', 'character'],
+	['skills', 'skill'],
+	['translates', 'translate'],
+];
+
+/**
+ * Read the top-level keys of the object returned by `game.import("character")`.
+ * @returns the keys, or null when the shape cannot be found.
+ */
+function returnedPackKeys(text) {
+	const anchor = text.search(/game\.import\s*\(\s*["']character["']/);
+	if (anchor === -1) return null;
+	const returnAt = text.indexOf('return', anchor);
+	if (returnAt === -1) return null;
+	const start = text.indexOf('{', returnAt);
+	if (start === -1) return null;
+	const end = matchingBrace(text, start);
+	if (end === -1) return null;
+	const body = text.slice(start, end);
+	const keys = [];
+	let depth = 0;
+	let quote = null;
+	for (let index = 0; index < body.length; index += 1) {
+		const char = body[index];
+		if (quote !== null) {
+			if (char === '\\') index += 1;
+			else if (char === quote) quote = null;
+			continue;
+		}
+		if (char === '"' || char === "'" || char === '`') {
+			quote = char;
+			continue;
+		}
+		if (char === '{' || char === '[' || char === '(') {
+			depth += 1;
+			continue;
+		}
+		if (char === '}' || char === ']' || char === ')') {
+			depth -= 1;
+			continue;
+		}
+		if (depth !== 1) continue;
+		const before = body.slice(0, index).replace(/[\s]+$/, '');
+		const previous = before.slice(-1);
+		if (previous !== '' && previous !== ',' && previous !== '{') continue;
+		const match = /^([A-Za-z_$][\w$]*)\s*(?=[,:])/.exec(body.slice(index));
+		if (match === null) continue;
+		keys.push(match[1]);
+		index += match[1].length - 1;
+	}
+	return keys;
+}
+
+/** @returns the offending `键` names that would break `loadCharacter`. */
+function packKeyIssues(text) {
+	const keys = returnedPackKeys(text);
+	if (keys === null) return ['无法定位 game.import 的返回对象'];
+	const bad = keys.filter((key) => !PACK_KEYS.has(key));
+	return [...new Set(bad)];
+}
+
+/**
+ * Rename the engine keys a model got wrong (`pinyin,` → `pinyins: pinyin,`).
+ * @returns the patched text plus the applied renames.
+ */
+function repairPackKeys(text) {
+	const fixes = [];
+	let out = text;
+	for (const [from, to] of PACK_KEY_ALIASES) {
+		if (!new RegExp(`(?<![A-Za-z0-9_$])${from}\\s*[:,]`).test(out)) continue;
+		if (new RegExp(`(?<![A-Za-z0-9_$])${to}\\s*[:,]`).test(out)) continue;
+		const before = out;
+		out = out.replace(new RegExp(`(?<![A-Za-z0-9_$])${from}(\\s*):`, 'g'), `${to}$1:`);
+		out = out.replace(new RegExp(`(?<![A-Za-z0-9_$])${from}(\\s*),`, 'g'), `${to}: ${from},`);
+		if (out !== before) fixes.push(`${from} → ${to}`);
+	}
+	return { text: out, fixes };
+}
+
 /** @returns a short reason when one generated file looks unusable. */
 function inspectFile(name, text, form) {
 	if (typeof text !== 'string' || text.trim() === '') return '内容为空';
@@ -1433,6 +1540,7 @@ function inspectFile(name, text, form) {
 		if (!text.includes('async content(')) return '没有 async content(event, trigger, player)';
 	}
 	if (name === 'translate.js') {
+		if (!text.includes(form.characterId)) return `缺少武将名 ${form.characterId}（游戏里会显示成裸 id）`;
 		for (const skill of form.skills) {
 			if (!text.includes(`${skill.id}_info`)) return `缺少 ${skill.id}_info`;
 		}
@@ -1441,9 +1549,24 @@ function inspectFile(name, text, form) {
 		if (!/game\.import\s*\(\s*["']character["']/.test(text)) return '没有用 game.import("character", ...) 注册';
 		if (!/from\s+["']noname["']/.test(text)) return '缺少 from "noname" 的导入';
 		if (text.includes('export const type')) return '出现了 export const type';
+		const badKeys = packKeyIssues(text);
+		if (badKeys.length > 0) {
+			return `index.js 返回了引擎没有的键 ${badKeys.join('、')}，载入时 loadCharacter 会崩溃`;
+		}
 	}
-	if (name === 'character.js' && !text.includes(form.characterId)) return `缺少角色 ${form.characterId}`;
-	if (name === 'pinyin.js' && !text.includes(form.name)) return `pinyin.js 没有「${form.name}」这条读音`;
+	if (name === 'character.js') {
+		if (!text.includes(form.characterId)) return `缺少角色 ${form.characterId}`;
+		// A skill that is defined but never attached is invisible in game.
+		for (const skill of form.skills) {
+			if (!text.includes(skill.id)) return `角色没有挂上技能 ${skill.id}`;
+		}
+		if (!/skills\s*:/.test(text)) return '角色没有 skills 字段';
+		if (!/names\s*:/.test(text)) return '角色没有 names 字段（姓氏类技能取不到字）';
+	}
+	if (name === 'pinyin.js') {
+		if (!text.includes(form.name)) return `pinyin.js 没有「${form.name}」这条读音`;
+		if (form.pinyin.length > 0 && !/\[\s*["'`]/.test(text)) return 'pinyin.js 的读音是空数组';
+	}
 	return null;
 }
 
@@ -1491,20 +1614,26 @@ function acceptModelFiles(value, form) {
 		return { files: {}, notes: [], warnings: [], rejected: [{ name: 'files', reason: '缺少 files 字段' }], fatal: '缺少 files 字段' };
 	}
 	const accepted = {};
+	const fixes = [];
 	for (const name of PACK_FILES) {
-		const text = files[name];
-		if (typeof text !== 'string' || text.trim() === '') {
+		const given = files[name];
+		if (typeof given !== 'string' || given.trim() === '') {
 			rejected.push({ name, reason: '没有给出' });
 			continue;
 		}
-		const reason = inspectFile(name, text, form);
+		// Engine key names are not negotiable: `pinyin` (singular) makes
+		// loadCharacter read an undefined lib table and the game will not boot.
+		const patched = name === 'index.js' ? repairPackKeys(given) : { text: given, fixes: [] };
+		const reason = inspectFile(name, patched.text, form);
 		if (reason !== null) {
 			rejected.push({ name, reason });
 			continue;
 		}
-		accepted[name] = normalizeFile(text);
+		accepted[name] = normalizeFile(patched.text);
+		for (const fix of patched.fixes) fixes.push(fix);
 	}
 	const warnings = [];
+	if (fixes.length > 0) warnings.push(`index.js 的键名已按引擎要求改正：${fixes.join('；')}`);
 	if (accepted['translate.js'] !== undefined) {
 		const patched = ensureGroupLine(accepted['translate.js'], form);
 		accepted['translate.js'] = patched.text;
@@ -1600,13 +1729,6 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 			}`,
 		],
 	};
-}
-
-/** @returns how to run one bundled node script under this runtime. */
-function nodeCommand(script, args) {
-	// The desktop app runs on Electron: ELECTRON_RUN_AS_NODE turns its binary back into node.
-	const env = process.versions.electron === undefined ? process.env : { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
-	return { command: process.execPath, args: [script, ...args], env };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1754,6 +1876,32 @@ function listPacks(nonameRoot) {
 	return packs;
 }
 
+/**
+ * Make sure a character entry attaches every skill the record ships.
+ *
+ * A skill file that defines the skill while the character entry never lists it
+ * produces a general with an invisible skill, so the missing ids are appended
+ * to the entry's `skills` array here.
+ * @returns the entry text with a complete skill list.
+ */
+function attachSkills(characterBody, skillIds) {
+	if (characterBody === '' || skillIds.length === 0) return characterBody;
+	const match = /skills\s*:\s*\[([^\]]*)\]/.exec(characterBody);
+	if (match === null) return characterBody;
+	const listed = new Set(
+		match[1]
+			.split(',')
+			.map((part) => part.trim().replace(/^["'`]|["'`]$/g, ''))
+			.filter((part) => part !== ''),
+	);
+	const missing = skillIds.filter((id) => !listed.has(id));
+	if (missing.length === 0) return characterBody;
+	const added = missing.map((id) => `"${id}"`).join(', ');
+	const existing = match[1].replace(/[\s,]+$/, '');
+	const inner = existing === '' ? added : `${existing}, ${added}`;
+	return `${characterBody.slice(0, match.index)}skills: [${inner}]${characterBody.slice(match.index + match[0].length)}`;
+}
+
 /** @returns the character table entries of one generated record's files. */
 function recordEntries(record, files) {
 	const characterSource = files['character.js'] ?? '';
@@ -1790,7 +1938,7 @@ function recordEntries(record, files) {
 			if (trimmed !== '') pinyinLines.push(trimmed);
 		}
 	}
-	return { characterBody: body, skills, translateLines, pinyinLines };
+	return { characterBody: attachSkills(body, record.ids?.skills ?? []), skills, translateLines, pinyinLines };
 }
 
 /**
@@ -1825,7 +1973,66 @@ function asEntry(text) {
 }
 
 /**
- * Append one record to a pack that already exists in the checkout.
+ * Fill in the entries an installed pack needs to show up correctly.
+ *
+ * A newer model reply sometimes omits the character name in translate.js or
+ * leaves `"name": []` in pinyin.js; both are harmless for the parser but the
+ * general then renders as a bare id and cannot be found by pinyin search.
+ * @returns one step line per repaired file.
+ */
+function completeGeneratedPack(dir, record, backupDir) {
+	const form = record.form ?? {};
+	const characterId = String(record.ids?.character ?? form.characterId ?? '');
+	const name = String(form.name ?? record.name ?? '');
+	const steps = [];
+	const save = (fileName, next, before) => {
+		if (backupDir !== '') {
+			mkdirSync(backupDir, { recursive: true });
+			writeFileSync(join(backupDir, fileName), before, 'utf8');
+		}
+		writeFileSync(join(dir, fileName), next, 'utf8');
+	};
+	const hasKey = (text, key) => new RegExp(`(?<![\\w$])['"\`]?${key}['"\`]?\\s*:`).test(text);
+	if (characterId !== '' && name !== '') {
+		const file = join(dir, 'translate.js');
+		if (isFile(file)) {
+			const text = readFileSync(file, 'utf8');
+			if (!hasKey(text, characterId)) {
+				const line = `\t${characterId}: ${JSON.stringify(name)},`;
+				const next = addObjectEntries(text, line, entryIndent(text));
+				if (balances(next) && parsesAsModule(next)) {
+					save('translate.js', next, text);
+					steps.push(`translate.js 补上了武将名 ${characterId}（缺了会显示裸 id）`);
+				}
+			}
+		}
+	}
+	if (name !== '') {
+		const file = join(dir, 'pinyin.js');
+		const tokens = Array.isArray(form.pinyin) ? form.pinyin.map((part) => String(part ?? '')).filter((part) => part !== '') : [];
+		if (isFile(file) && tokens.length > 0) {
+			const text = readFileSync(file, 'utf8');
+			const empty = new RegExp(`(['"\`]${name}['"\`]?\\s*:\\s*)\\[\\s*\\]`).exec(text);
+			if (empty !== null) {
+				const next = text.replace(empty[0], `${empty[1]}[${tokens.map((part) => `"${part}"`).join(', ')}]`);
+				if (balances(next) && parsesAsModule(next)) {
+					save('pinyin.js', next, text);
+					steps.push(`pinyin.js 补上了「${name}」的读音`);
+				}
+			} else if (!hasKey(text, name)) {
+				const line = `\t${JSON.stringify(name)}: [${tokens.map((part) => `"${part}"`).join(', ')}],`;
+				const next = addObjectEntries(text, line, entryIndent(text));
+				if (balances(next) && parsesAsModule(next)) {
+					save('pinyin.js', next, text);
+					steps.push(`pinyin.js 补上了「${name}」`);
+				}
+			}
+		}
+	}
+	return steps;
+}
+
+/**
  *
  * Every touched file is backed up first and re-parsed afterwards; a file that
  * no longer balances is restored, so a bad splice can never leave a broken pack.
@@ -1872,6 +2079,21 @@ function appendToExistingPack(nonameRoot, packId, record, files, logger) {
 	if (isFile(pinyinFile) && entries.pinyinLines.length > 0) {
 		const pinyinText = readFileSync(pinyinFile, 'utf8');
 		write('pinyin.js', addObjectEntries(pinyinText, entries.pinyinLines.join('\n'), entryIndent(pinyinText)));
+	}
+	// A pack whose index.js returns `pinyin` (singular) never boots, because
+	// loadCharacter walks the returned keys and reads an undefined lib table.
+	const indexFile = join(dir, 'index.js');
+	if (isFile(indexFile)) {
+		const indexText = readFileSync(indexFile, 'utf8');
+		const repaired = repairPackKeys(indexText);
+		if (repaired.text !== indexText) {
+			if (balances(repaired.text) && parsesAsModule(repaired.text)) {
+				write('index.js', repaired.text);
+				steps.push(`已把 character/${packId}/index.js 的键名改成引擎要求（${repaired.fixes.join('；')}）`);
+			} else {
+				logger?.warn('dsh-noname: could not repair index.js keys of pack %s', packId);
+			}
+		}
 	}
 	// Verify every patched file still compiles; restore the originals on failure.
 	for (const item of touched) {
@@ -2599,6 +2821,7 @@ async function autoPinyin(ctx, route, name, signal) {
 			const appended = appendToExistingPack(settings.nonameRoot, pack, record, files, ctx.logger);
 			steps.push(...appended.steps);
 			backupDir = appended.backupDir;
+			steps.push(...completeGeneratedPack(join(settings.nonameRoot, 'apps', 'core', 'character', pack), record, backupDir));
 		} else {
 			mkdirSync(target, { recursive: true });
 			for (const name of PACK_FILES) {
@@ -2609,6 +2832,7 @@ async function autoPinyin(ctx, route, name, signal) {
 			}
 			// The marker tells a later install that this directory is ours to overwrite.
 			writeJson(join(target, '_dsh-noname.json'), { recordId: record.id, name: record.name, version: displayVersion(record) });
+			steps.push(...completeGeneratedPack(target, record, ''));
 		}
 		const characterId = String(record.ids?.character ?? record.form?.characterId ?? '');
 		const jpeg = typeof options.portraitJpeg === 'string' && options.portraitJpeg !== '' ? options.portraitJpeg : null;
@@ -2925,39 +3149,6 @@ async function autoPinyin(ctx, route, name, signal) {
 					categories,
 					category: { id: found.id, name: found.name, summary: found.summary, design: found.design, api: found.api, count: found.count },
 					examples: (found.examples ?? []).slice(0, limit),
-				});
-			}
-
-			if (action === 'library/rebuild') {
-				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
-				const script = join(BUNDLE_DIR, 'scripts', 'build-library.mjs');
-				if (!isFile(script)) return sendJson(res, 500, { ok: false, error: '缺少 scripts/build-library.mjs' });
-				const result = await new Promise((done) => {
-					const invocation = nodeCommand(script, ['--root', settings.nonameRoot, '--out', join(BUNDLE_DIR, 'library', 'reference.json')]);
-					const child = spawn(invocation.command, invocation.args, {
-						cwd: BUNDLE_DIR,
-						env: invocation.env,
-						stdio: ['ignore', 'pipe', 'pipe'],
-					});
-					let stdout = '';
-					let stderr = '';
-					child.stdout?.on('data', (chunk) => {
-						stdout += String(chunk);
-					});
-					child.stderr?.on('data', (chunk) => {
-						stderr += String(chunk);
-					});
-					child.on('error', (error) => done({ code: -1, stdout, stderr: String(error?.message ?? error) }));
-					child.on('close', (code) => done({ code, stdout, stderr }));
-				});
-				libraryCache = null;
-				const lib = library();
-				return sendJson(res, result.code === 0 ? 200 : 500, {
-					ok: result.code === 0,
-					code: result.code,
-					tail: result.stdout.split('\n').filter((line) => line.trim() !== '').slice(-12),
-					error: result.code === 0 ? undefined : result.stderr.split('\n').slice(-8).join('\n') || '脚本失败',
-					library: lib === null ? null : { skillsTotal: Number(lib.source?.skillsTotal ?? 0) },
 				});
 			}
 
@@ -3556,4 +3747,9 @@ export const __internal = {
 	listPacks,
 	parsesAsModule,
 	asEntry,
+	attachSkills,
+	repairPackKeys,
+	packKeyIssues,
+	returnedPackKeys,
+	completeGeneratedPack,
 };

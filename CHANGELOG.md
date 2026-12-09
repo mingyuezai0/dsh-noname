@@ -1,5 +1,22 @@
 # 更新日志
 
+## v1.1.4
+
+### 修「游戏直接起不来」（`loadCharacter` 崩溃）
+- 根因：装进游戏的包里 `index.js` 返回的键写成了 `pinyin`（单数），而引擎 `init/loading.ts` 的 `loadCharacter` 会按返回对象的每个键去 `lib` 里找同名表（`Character`/`Skill`/`Translate`/`Pinyins`…）。`lib.pinyin` 不存在 → `lib[key][key2] == null` 直接抛异常，整个游戏卡在 `加载内容失败`。
+- `index.js` 现在会被检查并按引擎键名自动改正（`pinyin → pinyins`、`characters → character`、`skills → skill`、`translates → translate`），改过的文件会在结果里注明；仍有引擎不认识的键会拦住并说明原因，不再写进游戏。
+- 安装时（覆盖或追加）也会检查目标包 `index.js` 的键名并就地改正，备份照旧。
+- `translate.js` 缺武将名、`pinyin.js` 是 `"名字": []`、角色没把已生成的技能挂到 `skills` 上，这三类「能过校验但游戏里看不到 / 搜不到」的问题现在会被兜住：检查阶段拦下，安装阶段自动补齐。
+
+### 新增两个自检脚本
+- `node scripts/packkeys-check.mjs [源码目录…]`：扫所有武将包（`apps/core/character/*/index.js` 与 `dist/character/*.js`），报出 `loadCharacter` 会崩的键名。
+- `node scripts/boot-smoke.mjs [dist 目录]`：把 `dist/character/*.js` 用桩 `noname` 跑一遍，按 `loadCharacter` 的逻辑合并进 `lib`，再用真实数据交叉检查武将名、技能、拼音；有问题直接非 0 退出。
+
+### 参考库
+- 参考库恢复为完整版：扫描 `原版无名杀\noname`（26 个包、5885 条技能定义、5388 条带描述），16 类别 ×10 范例、40 子类 ×5、60 行时机矩阵、2000 段缓存代码、35 段公共写法。
+- 移除面板上的「重建参考库」按钮与对应接口：参考库随包分发，生成时不需要本机源码目录。`scripts/build-library.mjs` 一并删除。
+- `scripts/selftest.mjs` 的索引规模断言改成 `>= 5000`，与实际引擎技能数量对齐。
+
 ## v1.1.3
 
 ### 修「生成完游戏里看不到」

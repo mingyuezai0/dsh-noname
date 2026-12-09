@@ -164,7 +164,7 @@ if (library === null) {
 		'equip',
 	];
 	check('16 个类别齐全', expected.every((id) => categories.has(id)), [...categories].join(','));
-	check('索引规模 > 3000', (library.index ?? []).length > 3000, String((library.index ?? []).length));
+	check('索引规模 >= 5000', (library.index ?? []).length >= 5000, String((library.index ?? []).length));
 	check('有公共写法片段', Array.isArray(library.snippets?.core) && library.snippets.core.length > 0);
 	const matches = __internal.matchSkills(library, '当你受到伤害后，你可以获得对你造成伤害的牌。', ['trigger'], NONAME, 5);
 	check('匹配到真实技能', matches.length > 0, '无结果');
