@@ -1,5 +1,23 @@
 # 更新日志
 
+## v1.2.1
+
+### 「策」标记现在真的会显示数量
+- 标记牌上的字取自 `lib.translate[<技能id>_bg]`，而 `_bg` 只有在引擎处理 `marktext` 时才会自动生成。现在 translate.js 里同时写死 `dnmvp4b_ce: "策"` 与 `dnmvp4b_ce_bg: "策"`，不再依赖自动推导。
+- `addMark` 的第三参数不再传 `false`（那会吞掉日志）：游戏日志里会看到「获得了三个【策】」，加没加上一眼就能确认。
+- `mark: true` + `intro.markcount` 封顶 12，武将牌上显示 策1…策12；`addMark` 本身也封顶到 12。
+
+### 「多了一个狂澜」
+- 原因：为了让「体力为一时锦囊牌对你无效」生效，之前把 `dnmvp4b_skill2_null` 当成独立技能挂进了角色技能表，技能栏就多出一行。
+- 现在收进 `dnmvp4b_skill2.subSkill.null`，引擎自动隐藏，技能栏只留奇策 / 狂澜。
+
+### 生成提示补充
+- 标记类技能：`nopop/mark/marktext/intro.markcount` + translate 里写 `<id>` 和 `<id>_bg`，加完标记再 `markSkill`。
+- 附加效果一律放 `subSkill`，不要列进 `character.js` 的 skills。
+
+### 顺手修
+- 工作区里 3 条旧记录（V1.4/V1.5/V1.6）的 `skill.js`、`translate.js` 存在逗号缺失（历史脚本拼装导致），已按游戏包里现有内容重写，全部通过语法检查；安装逻辑本来会补逗号，所以之前安装没受影响。
+
 ## v1.2.0
 
 ### 参考库只当参考，不许整段照抄
