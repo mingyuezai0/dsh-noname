@@ -1,6 +1,6 @@
 {
   "name": "dsh-noname",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "private": true,
   "description": "Noname (无名杀) custom-general forge for DeepSeek Harness: a reference library distilled from thousands of engine skills, AI-assisted skill code, portrait cropping, background jobs, drafts, history, favorites and versioned optimization.",
   "author": {
