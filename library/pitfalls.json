@@ -1,6 +1,6 @@
 {
 	"version": 1,
-	"generatedAt": "2026-12-10T08:13:52.616Z",
+	"generatedAt": "2026-12-10T11:16:19.277Z",
 	"source": "无名杀「谋荀攸」开发过程中真实踩过的坑：报错、根因、正误写法与自检特征。参考库教怎么写，本库教别怎么写。",
 	"categories": [
 		{
@@ -19,7 +19,7 @@
 			"id": "character",
 			"name": "角色技能表与派生",
 			"summary": "character.js 的 skills 到底该放哪些；觉醒、派生、隐藏技能怎么安排。",
-			"count": 5
+			"count": 6
 		},
 		{
 			"id": "state",
@@ -31,13 +31,13 @@
 			"id": "api",
 			"name": "引擎 API 与字段",
 			"summary": "这个引擎没有的方法/字段，以及相似 API 的正确用法。",
-			"count": 6
+			"count": 7
 		},
 		{
 			"id": "install",
 			"name": "安装与文件拼接",
 			"summary": "把生成的包塞进已有包时，逗号、键名、分组登记这些致命细节。",
-			"count": 6
+			"count": 8
 		},
 		{
 			"id": "prompt",
@@ -61,7 +61,7 @@
 			"id": "verify",
 			"name": "验证与定位方法",
 			"summary": "怎么确认真的是新代码在跑、怎么在无浏览器情况下验证技能逻辑。",
-			"count": 4
+			"count": 5
 		}
 	],
 	"entries": [
@@ -704,6 +704,27 @@
 			]
 		},
 		{
+			"id": "api-cost-scope-skillid",
+			"category": "api",
+			"title": "cost 里用了 content 才声明的 skillId → ReferenceError",
+			"severity": "fatal",
+			"symptom": "技能一发动就报错：`ReferenceError: skillId is not defined`，栈在 cost（compilers/ArrayCompiler.js），游戏卡住。",
+			"rootCause": "`const skillId = \"<id>\"` 写在 `async content()` 里面，而 `cost()` 是另一个函数作用域（同一对象字面量的两个方法各自独立），cost 里引用它必然取不到。",
+			"wrong": "async cost(event, trigger, player) {\n\tevent.result = await player.chooseBool(get.prompt2(skillId)).forResult();\n},\nasync content(event, trigger, player) {\n\tconst skillId = \"mingyue_skill2\";\n\tplayer.logSkill(skillId);\n},",
+			"right": "async cost(event, trigger, player) {\n\tevent.result = await player.chooseBool(get.prompt2(\"mingyue_skill2\")).forResult();\n},\nasync content(event, trigger, player) {\n\tplayer.logSkill(\"mingyue_skill2\");\n},",
+			"check": [
+				"cost\\s*\\([^)]*\\)\\s*\\{[\\s\\S]{0,200}?skillId"
+			],
+			"tags": [
+				"cost",
+				"content",
+				"skillId",
+				"作用域",
+				"ReferenceError",
+				"chooseBool"
+			]
+		},
+		{
 			"id": "install-missing-comma",
 			"category": "install",
 			"title": "往已有包追加内容：最后一条没有逗号就语法崩",
@@ -764,19 +785,107 @@
 		{
 			"id": "install-dist-rebuild",
 			"category": "install",
-			"title": "改了源码不等于游戏生效：dist 是构建产物",
-			"severity": "high",
-			"symptom": "源码明明改了，游戏还是旧行为。",
-			"rootCause": "游戏跑的是 dist/character/*.js；源码改动必须 pnpm build，浏览器还要强刷。",
-			"wrong": "// 只改了 apps/core/character/…",
-			"right": "pnpm build  # 重建 dist\n# 然后浏览器 Ctrl+F5",
+			"title": "装了但游戏里找不到：游戏读的是 dist，不是 apps/core",
+			"severity": "fatal",
+			"symptom": "安装步骤全部成功、源码里也能看到武将，进游戏却完全没有这个人（列表里没有、搜不到）。",
+			"rootCause": "构建过的无名杀跑的是 dist/character/<pack>.js；只把条目拼进 apps/core/character/<pack>/ 源码，游戏读不到。插件若只在步骤里提示「请自行重建」，用户就会遇到这条。",
+			"wrong": "// 只改源码，然后打印一句「需要用启动器重建」",
+			"right": "// 构建产物里是同样四张表，直接把同样的条目同步进去：\nconst plan = [\n\t[\"characters\", characterBody],\n\t[\"skills\", skillBlocks],\n\t[\"translates\", translateLines],\n\t[\"pinyins\", pinyinLines],\n];\nfor (const [table, block] of plan) {\n\tconst range = findConstObject(distText, table);\n\tif (range) distText = addAtRange(distText, range, block, entryIndent(distText));\n}\nif (!balances(distText) || !parsesAsModule(distText)) return \"保持原样\";",
 			"check": [
 				"dist/character"
 			],
 			"tags": [
 				"dist",
 				"build",
-				"cache"
+				"cache",
+				"安装",
+				"看不到",
+				"不限",
+				"同步"
+			]
+		},
+		{
+			"id": "install-pack-default",
+			"category": "install",
+			"title": "安装目标要取记录自己的包，不要取面板默认值",
+			"severity": "high",
+			"symptom": "记录属于「明月扩展」，可每次优化都装进 DIY，于是同一个 id 在两个包里各有一份，游戏里改的却不是你改的那份。",
+			"rootCause": "安装请求把「包选择器的默认值（往往是 diy）」当成目标包发出去；记录里的 ids.pack 反而被忽略。",
+			"wrong": "installRecord(record, { packId: defaultPack }); // defaultPack 来自 /packs 的 suggested",
+			"right": "const packId = record.ids?.pack || record.form?.packName || defaultPack;\ninstallRecord(record, { packId });",
+			"check": [
+				"packId:\\s*defaultPack"
+			],
+			"tags": [
+				"pack",
+				"默认值",
+				"安装",
+				"优化",
+				"DIY",
+				"明月扩展"
+			]
+		},
+		{
+			"id": "character-prefix-display",
+			"category": "character",
+			"title": "加前缀只改 translate 里显示名，别再叠一份 prefix",
+			"severity": "medium",
+			"symptom": "武将名变成「谋谋张辽」，或者改了 translate 名字后前缀还在旧的地方显示。",
+			"rootCause": "引擎的显示名就是 lib.translate[角色id]；`names: \"姓|名\"` 是给姓氏类技能拆字用的，`_prefix` 只是给 UI 提示用的附属键。三处同时塞同前缀就会叠。",
+			"wrong": "translate: { mingyue_zhangliao: \"张辽\", mingyue_zhangliao_prefix: \"谋\" } // 又改 names 加「谋」",
+			"right": "translate: { mingyue_zhangliao: \"谋张辽\", mingyue_zhangliao_prefix: \"谋\" }\n// character.names 保持 \"张|辽\"，前缀只出现在显示名里",
+			"check": [
+				"_prefix\\s*:"
+			],
+			"tags": [
+				"prefix",
+				"names",
+				"translate",
+				"显示名",
+				"前缀",
+				"谋"
+			]
+		},
+		{
+			"id": "verify-cost-stub",
+			"category": "verify",
+			"title": "装进游戏之前，用桩对象把 cost / content 跑一遍",
+			"severity": "high",
+			"symptom": "代码语法没问题、体检也过，进了游戏一发动技能就崩在 cost。",
+			"rootCause": "语法检查看不到标识符作用域，也看不到「cost 里用了 content 的变量」这类错误；桩对象把 player.chooseBool().set().forResult() 链补上，就能在安装前抓到 ReferenceError。",
+			"wrong": "// node --check 过了就直接安装",
+			"right": "const player = deepStub(\"player\");\nawait skill.cost({}, deepStub(\"trigger\"), player);\nawait skill.content({}, deepStub(\"trigger\"), player);\n// 任一步抛错就不要装",
+			"check": [
+				"\\.cost\\s*\\(\\s*\\{\\}"
+			],
+			"tags": [
+				"桩",
+				"stub",
+				"cost",
+				"content",
+				"验证",
+				"安装前"
+			]
+		},
+		{
+			"id": "install-pack-exists",
+			"category": "install",
+			"title": "指定装进某个包，得先确认这个包真的存在",
+			"severity": "high",
+			"symptom": "明明选了「明月扩展」，武将却出现在 DIY 里；或者报「没有 X 这个包」。",
+			"rootCause": "包的身份就是 apps/core/character/<pack>/character.js 这个文件；目录不存在时只能回落到 diy，否则会多出一个侧边栏包。回落必须写进步骤，否则用户以为装错了。",
+			"wrong": "const target = join(root, pack);\nmkdirSync(target, { recursive: true }); // 凭空造包",
+			"right": "const hasPack = (id) => isFile(join(characterRoot, id, \"character.js\"));\nconst pack = hasPack(wanted) ? wanted : \"diy\";\nif (wanted !== \"\" && pack !== wanted) steps.push(`目录里没有 ${wanted}，已改为装进 ${pack}`);",
+			"check": [
+				"mkdirSync\\(.*character"
+			],
+			"tags": [
+				"pack",
+				"包",
+				"DIY",
+				"回落",
+				"安装",
+				"明月扩展"
 			]
 		},
 		{
@@ -798,12 +907,12 @@
 		{
 			"id": "install-sort-js",
 			"category": "install",
-			"title": "新武将不进 sort.js 就不出现在列表",
-			"severity": "high",
-			"symptom": "安装成功、dist 里也有，游戏里就是找不到。",
-			"rootCause": "characterSort 是列表的数据源，追加武将时要同步登记分组并补分组名。",
-			"wrong": "// 只写了 character.js / skill.js / translate.js",
-			"right": "sort.js:\ncharacterSort: { diy_default: [\"dnmvp4b_xunyou\"] },\ncharacterSortTranslate: { diy_default: \"荀攸组\" }",
+			"title": "sort.js 只管分组，不决定武将存不存在",
+			"severity": "medium",
+			"symptom": "武将在列表里能看到，但没有分组名；或者反过来，把它当成「看不到」的根因去改排序。",
+			"rootCause": "characterSort 只被用来给列表分组、给武将详情加「[组名]」、按组禁将；缺了它武将照样出现在包里，只是落在未分组里。缺集时先查 dist / 包是否开启。",
+			"wrong": "// 认定「不进 sort.js 就不出现在列表」，去改 characterSort",
+			"right": "sort.js:\ncharacterSort: { diy_default: [\"dnmvp4b_xunyou\"] },\ncharacterSortTranslate: { diy_default: \"荀攸组\" },\n// 包没有 sort.js 就跳过分组，不必新建（新建了还要在 index.js 导入才生效）",
 			"check": [
 				"characterSort"
 			],
@@ -857,18 +966,22 @@
 			"id": "prompt-partial-files",
 			"category": "prompt",
 			"title": "模型只给部分文件时，未给出的要沿用上一版",
-			"severity": "high",
-			"symptom": "优化一次就把 translate.js / index.js 冲成模板，隐藏技能丢失。",
-			"rootCause": "合并策略写成了「缺失即用模板」；正确是「缺失即沿用源记录」。",
+			"severity": "fatal",
+			"symptom": "只想改一个显示名（一轮只返回 translate.js），结果 skill.js / character.js 被模板冲成桩代码：技能栏变成「摸一张牌」，进游戏一发动就报 skillId is not defined。",
+			"rootCause": "合并写成「缺失即用模板补齐」。模板只该在生成路径兜底；优化路径缺的文件必须沿用源记录，否则等于把能跑的代码删掉重建。",
 			"wrong": "merged[name] = accepted.files[name] ?? template.files[name];",
-			"right": "merged[name] = accepted.files[name] ?? sourceFiles[name] ?? \"\";",
+			"right": "merged[name] = accepted.files[name] ?? (optimizing ? undefined : template.files[name]);\n// 上层：generated.files[name] === undefined → 用 sourceFiles[name]，并写一条「沿用上一版」",
 			"check": [
 				"template\\.files\\["
 			],
 			"tags": [
 				"merge",
 				"partial",
-				"source"
+				"source",
+				"template",
+				"优化",
+				"模板",
+				"skillId"
 			]
 		},
 		{

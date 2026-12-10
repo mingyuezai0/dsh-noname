@@ -216,11 +216,12 @@ library/pitfalls.json  # 易错库（与参考库并列分发）
 `{ ok, nonameRoot, nonameFound, suggested: "diy", packs: [{ id, title, count, generated }] }`。
 `suggested` 固定为 `diy`（没有 DIY 时退化为空字符串）。`generated` 为真表示该目录带着本插件历史版本写下的 `_dsh-noname.json` 标记，仅供展示用。
 
-### POST `/install` `{ "id", "packId"?: string, "portraitJpeg"?: string }`
+### POST `/install` `{ "id", "packId"?: string, "portraitJpeg"?: string, "overwrite"?: boolean }`
 - 只装进**源码里已有**的包：`packId` 省略时用记录自己的包；该包不存在（或包名不合法）时落回 `diy`，并在 `steps` 里说明。没有 `diy` 也不存在时返回 400。从不新建包目录，也不改 `game/package.js`。
-- 追加：把角色 / 技能 / 文案 / 拼音分别拼进该包的对象字面量里，改动前把原文件备份到 `dsh-noname/backups/<时间>-<包名>/`；追加后做括号与「能否编译」双重校验，任一失败就整体还原并报错。同一个角色 id 已存在时直接报错。
-- 同时把立绘写成 `apps/core/image/character/<角色id>.jpg`。
-- 返回 `{ ok, packDir, charId, packageRegistered, steps, backupDir, mode: "append", packId }`。
+- 追加：把角色 / 技能 / 文案 / 拼音分别拼进该包的对象字面量里，改动前把原文件备份到 `dsh-noname/backups/<时间>-<包名>/`；追加后做括号与「能否编译」双重校验，任一失败就整体还原并报错。同一个角色 id 已存在时直接报错；`overwrite: true` 时先按 id 删旧条目再追加。
+- **同步构建产物**：构建过的无名杀加载的是 `dist/`，所以同样的条目会按 `const characters / skills / translates / pinyins` 四张表拼进 `dist/character/<包名>.js`（先备份、后校验，不能编译就保持原样），结果写进 `steps` 与 `distSynced`。没有 `dist/character/<包名>.js` 时只提示。
+- 立绘写两份：`apps/core/image/character/<角色id>.jpg` 与 `dist/image/character/<角色id>.jpg`（存在 `dist/image` 时）。
+- 返回 `{ ok, packDir, charId, packageRegistered, distSynced, steps, backupDir, mode: "append"|"overwrite", packId }`。
 
 ### POST `/context` `{ "id"?: string, "form"?: Form, "compress"?: boolean, "hint"?: string }`
 Host 用**真正会发出去的提示词**估算大小，供面板显示与「压缩上下文」使用：
@@ -231,6 +232,9 @@ Host 用**真正会发出去的提示词**估算大小，供面板显示与「�
 `compress` 让这一轮从第一枪就用压缩后的提示词；`overwrite` 表示结果直接覆盖安装（同 id 就地替换）。模型可以只返回这一轮改过的文件，没出现的文件沿用上一版。
 与 `/generate` 一样**立即返回任务**（`{ ok, job: JobBrief }`，`job.kind === 'optimize'`），用 `GET /job?id=` 取结果。
 `hint` 留空表示让模型自查。结果是 `GenerateResult` 加 `version`、`parentId`；`record.status` 继承来源（收藏里的优化结果仍在收藏）。
+`packId` 省略时用记录自己的包（面板默认就这样传），不会被装进别的包去。
+模型只给这一轮改过的文件时，**没给的文件一律沿用上一版**（不会用模板补齐）；每个沿用的文件都会写一条「这一轮没有改动，沿用上一版」的警告。
+`skill.js` 里若某个技能的 `cost` 引用了只在该技能 `content` 中声明的 `skillId`，`inspectFile` 会直接判为不可用并要求重写——这种写法运行时会 `ReferenceError: skillId is not defined`。
 没有可用模型时直接 400，不会用模板重写。
 
 ### POST `/workspace` `{ "path": "D:\\..." }`
@@ -285,12 +289,16 @@ Host 用**真正会发出去的提示词**估算大小，供面板显示与「�
 **立即返回任务，不等生成**：`{ ok: true, job: JobBrief }`。生成在 Host 后台跑，面板关掉/切页/刷新都不影响；
 面板用 `GET /job?id=` 轮询，回到页面时用 `state.jobs` 重新接上。
 
+**一次只做一个**：已经有一个后台任务在跑、或 `制作中/` 里还躺着一条记录时，这个接口同步返回 `409`，`error` 里点名那条草稿；面板据此把「生成」按钮置灰。`runGenerate` 自己也有一道同样的检查，工具调用（`noname_forge_generate`）走这条。
+
 生成结果写入 `制作中/<id>/`（`record.json`、五个 `.js`、可选 `portrait.png`），完成后任务里带完整结果：
 
 ```jsonc
 // JobBrief
 { "id": "job-xxx", "status": "running|done|error|cancelled", "stage": "matching|generating|writing",
-  "name": "武将名", "startedAt": "ISO", "recordId": "20261209-abc123" | null }
+  "name": "武将名", "startedAt": "ISO", "recordId": "20261209-abc123" | null,
+  // 模型流式返回的 reasoning（面板「制作中」页原样显示），超长只留尾部 24000 字
+  "thinking": "先看技能描述，再按类别找范例…", "thinkingChars": 34 }
 
 // GET /job?id=  →  { ok, job: JobBrief & { error: string|null, result: GenerateResult|null } }
 
@@ -303,8 +311,12 @@ Host 用**真正会发出去的提示词**估算大小，供面板显示与「�
   "warnings": ["…"],
   "usage": { "inputTokens", "outputTokens", "cacheReadTokens", … } | null,  // 本次调用
   "usageTotal": { "calls", "inputTokens", "outputTokens", "cacheReadTokens", "hitRate", … }, // 累计
-  "installed": { "packDir", "charId", "packageRegistered", "steps": ["…"] } | null }
+  "installed": { "packDir", "charId", "packageRegistered", "distSynced", "steps": ["…"] } | null }
 ```
+
+### GET `/thinking?id=<记录id>` → `{ ok, id, name, chars, thinking }`
+
+那条记录保存的本轮思考过程（生成或优化时累计的 `reasoning`）。「制作中」标签页在没有正在跑的任务时用它回看最新一条制作中记录；没有内容时返回空串，不是错误。
 
 ### GET `/jobs` → `{ ok, jobs: [JobBrief] }`（含已结束的最近 12 条）
 

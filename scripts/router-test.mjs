@@ -357,6 +357,10 @@ try {
 		usageState !== null && typeof usageState?.calls === 'number' && typeof usageState?.hitRate === 'number',
 		JSON.stringify(usageState),
 	);
+	// 制作中只有一个位置：先把这条挪走，下一段才能继续生成。
+	if (typeof autoJob?.result?.id === 'string') {
+		await call('record/status', { method: 'POST', body: { id: autoJob.result.id, status: 'history' } });
+	}
 	// Nested project layout: <sandbox>/proj/noname must be found from <sandbox>/proj/work.
 	mkdirSync(join(sandbox, 'proj', 'noname', 'apps', 'core', 'game'), { recursive: true });
 	writeFileSync(join(sandbox, 'proj', 'noname', 'apps', 'core', 'game', 'package.js'), 'window.noname_package = {};\n', 'utf8');
@@ -404,6 +408,14 @@ try {
 		JSON.stringify({ character: __internal.parsesAsModule(diyCharacter), skill: __internal.parsesAsModule(diySkill) }),
 	);
 
+	console.log('8.6b) 制作中只允许一个武将');
+	const secondDraft = await call('generate', {
+		method: 'POST',
+		body: { form: { ...diyForm, name: '装包乙', pinyin: ['zhuang', 'bao', 'yi'], autoInstall: false } },
+	});
+	check('已有制作中的武将时再生成会被拒绝', secondDraft.status === 409, JSON.stringify(secondDraft.json).slice(0, 200));
+	check('拒绝理由点名了那条草稿', /制作中已有/.test(String(secondDraft.json?.error ?? '')), String(secondDraft.json?.error ?? ''));
+
 	console.log('8.7) 覆盖安装（同 id 就地替换）');
 	const diyRecordId = String(diyJob?.result?.id ?? '');
 	const dupInstall = await call('install', { method: 'POST', body: { id: diyRecordId, packId: 'diy' } });
@@ -438,6 +450,8 @@ try {
 	check('再读 404', gone.status === 404);
 
 	console.log('10) 错误处理');
+	// 先腾出「制作中」，否则这里会先撞上「已有草稿」的 409。
+	if (diyRecordId !== '') await call('record/delete', { method: 'POST', body: { id: diyRecordId } });
 	const badForm = await call('generate', { method: 'POST', body: { form: { name: '' } } });
 	const badJob = badForm.json?.job?.id === undefined ? null : await waitJob(badForm.json.job.id);
 	check('空名称的任务报错', badJob !== null && badJob.status === 'error' && typeof badJob.error === 'string', JSON.stringify(badJob).slice(0, 160));

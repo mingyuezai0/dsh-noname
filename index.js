@@ -163,6 +163,27 @@ const DEFAULT_NONAME = '';
 const JOB_KEEP = 12;
 
 /**
+ * Reasoning text kept per run.
+ *
+ * The panel shows it the way the chat UI shows a thinking block, and the record
+ * keeps the last run so a draft can be inspected after the job is gone. Long
+ * runs drop their oldest lines instead of growing without a bound.
+ */
+const THINKING_MAX = 24000;
+
+/** @returns `text` with one reasoning delta appended, trimmed to the window. */
+function appendThinking(text, piece) {
+	const next = `${String(text ?? '')}${String(piece ?? '')}`;
+	return next.length > THINKING_MAX ? next.slice(next.length - THINKING_MAX) : next;
+}
+
+/** @returns a stored reasoning block, never longer than the window. */
+function capThinking(text) {
+	const value = String(text ?? '');
+	return value.length > THINKING_MAX ? value.slice(value.length - THINKING_MAX) : value;
+}
+
+/**
  * Fallback output budget when a route does not declare its own limit.
  *
  * The plugin asks the model first (`resolveModelInfo().defaultMaxTokens`) and
@@ -1108,7 +1129,9 @@ function synthesizeSkill(form, skill, matched) {
 	if (!isLock) {
 		lines.push('');
 		lines.push('\t\tasync cost(event, trigger, player) {');
-		lines.push(`\t\t\tevent.result = await player.chooseBool(get.prompt2(skillId)).set("ai", () => true).forResult();`);
+		// `skillId` is declared inside `content`; using it here would throw
+		// `ReferenceError: skillId is not defined` on the first confirmation.
+		lines.push(`\t\t\tevent.result = await player.chooseBool(get.prompt2("${skill.id}")).set("ai", () => true).forResult();`);
 		lines.push('\t\t},');
 	}
 	lines.push('');
@@ -1485,9 +1508,10 @@ function measurePrompt({ kind, form, source, files, hint, compress, lib, matches
 	};
 }
 
-/** @returns one model reply as `{ text, usage }`. */
-async function streamOnce(llm, route, { system, user, signal, maxTokens }) {
+/** @returns one model reply as `{ text, usage, reasoning }`. */
+async function streamOnce(llm, route, { system, user, signal, maxTokens, onReasoning }) {
 	let text = '';
+	let reasoning = '';
 	let failure = null;
 	let usage = null;
 	let finishKind = '';
@@ -1503,6 +1527,13 @@ async function streamOnce(llm, route, { system, user, signal, maxTokens }) {
 		if (chunk === null || typeof chunk !== 'object') continue;
 		if (chunk.type === 'text-delta') {
 			text += chunk.text ?? '';
+			continue;
+		}
+		// Reasoning deltas are what the chat UI shows as the thinking block.
+		if (chunk.type === 'reasoning-delta') {
+			const piece = chunk.text ?? '';
+			reasoning += piece;
+			if (piece !== '' && typeof onReasoning === 'function') onReasoning(piece);
 			continue;
 		}
 		if (chunk.type === 'usage') {
@@ -1536,7 +1567,7 @@ async function streamOnce(llm, route, { system, user, signal, maxTokens }) {
 		error.retryShrink = true;
 		throw error;
 	}
-	return { text, usage };
+	return { text, usage, reasoning };
 }
 
 /** @returns the first JSON object in a model reply, or null. */
@@ -1892,6 +1923,10 @@ function inspectFile(name, text, form) {
 			if (!text.includes(skill.id)) return `缺少技能 ${skill.id}`;
 		}
 		if (!text.includes('async content(')) return '没有 async content(event, trigger, player)';
+		const scope = costScopeIssues(text);
+		if (scope.length > 0) {
+			return `${scope.join('、')} 的 cost 里用到了只在 content 里声明的 skillId（运行时 ReferenceError: skillId is not defined），请改用字符串字面量或在该函数里自行声明`;
+		}
 	}
 	if (name === 'translate.js') {
 		if (!text.includes(form.characterId)) return `缺少武将名 ${form.characterId}（游戏里会显示成裸 id）`;
@@ -1922,6 +1957,48 @@ function inspectFile(name, text, form) {
 		if (form.pinyin.length > 0 && !/\[\s*["'`]/.test(text)) return 'pinyin.js 的读音是空数组';
 	}
 	return null;
+}
+
+/**
+ * Find skills whose `cost` uses `skillId`, which only `content` declares.
+ *
+ * That pattern compiles but throws `ReferenceError: skillId is not defined` the
+ * first time the skill asks for confirmation. The generated template itself used
+ * to emit it, so it is a hard validation error rather than a smell.
+ * @returns the skill ids that would crash.
+ */
+function costScopeIssues(text) {
+	const source = String(text ?? '');
+	if (!/\bskillId\b/.test(source)) return [];
+	const out = [];
+	let currentSkill = '';
+	let depth = 0;
+	let inCost = false;
+	let costDepth = 0;
+	let declared = false;
+	let used = false;
+	for (const line of source.split('\n')) {
+		if (depth === 1) {
+			const key = /^\t([A-Za-z0-9_$]+)\s*:\s*\{/.exec(line);
+			if (key !== null) currentSkill = key[1];
+		}
+		if (!inCost && /async\s+cost\s*\([^)]*\)\s*\{/.test(line)) {
+			inCost = true;
+			costDepth = depth;
+			declared = false;
+			used = false;
+		}
+		if (inCost) {
+			if (/(?:const|let|var)\s+skillId\b/.test(line)) declared = true;
+			else if (/\bskillId\b/.test(line)) used = true;
+		}
+		depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
+		if (inCost && depth <= costDepth) {
+			if (used && !declared) out.push(currentSkill === '' ? '某个技能' : currentSkill);
+			inCost = false;
+		}
+	}
+	return out;
 }
 
 /**
@@ -2072,7 +2149,7 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 				);
 		const user = copyNote === '' ? base : `${base}\n\n## 上一轮被打回的原因\n${copyNote}`;
 		try {
-			const reply = await streamOnce(llm, route, { system, user, signal, maxTokens: budget.tokens });
+			const reply = await streamOnce(llm, route, { system, user, signal, maxTokens: budget.tokens, onReasoning: preferences.think });
 			lastReply = reply.text;
 			const parsed = parseModelReply(reply.text);
 			const accepted = acceptModelFiles(parsed.value, form, { partial: optimizing });
@@ -2083,10 +2160,21 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 				continue;
 			}
 			const merged = {};
-			for (const name of PACK_FILES) merged[name] = accepted.files[name] ?? template.files[name];
+			for (const name of PACK_FILES) {
+				if (accepted.files[name] !== undefined) merged[name] = accepted.files[name];
+				// Optimizing keeps the files the model did not return from the
+				// previous version. Filling them from the template silently
+				// replaced working skills with stubs, so a round that only fixed
+				// the display name wiped the implementation.
+				else if (!optimizing) merged[name] = template.files[name];
+			}
 			const smells = smellWarnings(merged['skill.js'] ?? '');
-			const warnings = [...accepted.warnings, ...template.warnings, ...smells];
+			const warnings = [...accepted.warnings, ...smells, ...(optimizing ? [] : template.warnings)];
 			for (const item of accepted.rejected) {
+				if (item.reason === '没有给出' && optimizing) {
+					warnings.push(`这一轮没给 ${item.name}，沿用上一版`);
+					continue;
+				}
 				warnings.push(`模型给出的 ${item.name} 不可用（${item.reason}），已用模板补齐。`);
 			}
 			// Reference examples are teaching material: an implementation that is a
@@ -2215,8 +2303,105 @@ function matchingBrace(text, start) {
 
 /** @returns the indentation the file already uses for object entries. */
 function entryIndent(text) {
-	const sample = /\n(\t+)[A-Za-z_$'"][^\n]*?:\s/.exec(text);
+	// Built bundles use two spaces, source packs use tabs.
+	const sample = /\n([ \t]+)[A-Za-z_$'"][^\n]*?:\s/.exec(text);
 	return sample === null ? '\t' : sample[1];
+}
+
+/** @returns the `{` … `}` range of a `const NAME = {` object, or null. */
+function findConstObject(text, name) {
+	const source = String(text ?? '');
+	const pattern = new RegExp(`(?:^|\\n)[ \\t]*(?:const|let|var)\\s+${name}\\s*=\\s*\\{`);
+	const found = pattern.exec(source);
+	if (found === null) return null;
+	const start = found.index + found[0].length - 1;
+	const end = matchingBrace(source, start);
+	return end === -1 ? null : { start, end };
+}
+
+/** @returns the entries of an object body, split on its top-level commas. */
+function splitObjectEntries(inner) {
+	const chunks = [];
+	let depth = 0;
+	let quote = null;
+	let current = '';
+	for (let index = 0; index < inner.length; index += 1) {
+		const char = inner[index];
+		current += char;
+		if (quote !== null) {
+			if (char === '\\') {
+				index += 1;
+				current += inner[index] ?? '';
+				continue;
+			}
+			if (char === quote) quote = null;
+			continue;
+		}
+		if (char === '"' || char === "'" || char === '`') {
+			quote = char;
+			continue;
+		}
+		if (char === '{' || char === '[' || char === '(') {
+			depth += 1;
+			continue;
+		}
+		if (char === '}' || char === ']' || char === ')') {
+			depth -= 1;
+			continue;
+		}
+		if (depth === 0 && char === ',') {
+			chunks.push(current);
+			current = '';
+		}
+	}
+	if (current.trim() !== '') chunks.push(current);
+	return chunks;
+}
+
+/** Splice one block of entries into the object body at `range`. */
+function addAtRange(text, range, block, indent) {
+	const lines = String(block ?? '').split('\n').filter((line) => line.trim() !== '');
+	if (lines.length === 0) throw new ForgeError('没有可追加的内容');
+	// The block comes from a generated file that is already indented one
+	// level, so strip its common indent before re-indenting for this file.
+	const common = Math.min(...lines.map((line) => (/^\s*/.exec(line) ?? [''])[0].length));
+	const body = lines.map((line) => `${indent}${line.slice(common)}`).join('\n');
+	const headRaw = text.slice(0, range.end);
+	const tail = text.slice(range.end);
+	// The previous last entry must be followed by a comma, or the splice is
+	// invalid. It can end with `}` (an object), `"` (a string), a digit or `]`,
+	// so the check is on the last significant character, not on `}` alone.
+	const trimmed = headRaw.replace(/[ \t\r\n]+$/, '');
+	const lastChar = trimmed.slice(-1);
+	const needsComma = lastChar !== '' && lastChar !== '{' && lastChar !== ',';
+	const head = needsComma ? `${trimmed},${headRaw.slice(trimmed.length)}` : headRaw;
+	const open = head.endsWith('\n') ? head : `${head}\n`;
+	return `${open}${body}\n${tail}`;
+}
+
+/** Drop the entries with these keys from the object body at `range`. */
+function removeAtRange(text, range, keys) {
+	const wanted = new Set((keys ?? []).filter((key) => typeof key === 'string' && key !== ''));
+	if (wanted.size === 0) return { text, removed: [] };
+	const inner = text.slice(range.start + 1, range.end);
+	const removed = [];
+	const kept = [];
+	for (const chunk of splitObjectEntries(inner)) {
+		const key = entryKey(chunk);
+		if (key !== '' && wanted.has(key)) {
+			removed.push(key);
+			continue;
+		}
+		kept.push(chunk.replace(/^[\s,]+/, '').replace(/[\s,]+$/, ''));
+	}
+	if (removed.length === 0) return { text, removed: [] };
+	const indent = entryIndent(text);
+	const body = kept
+		.filter((chunk) => chunk !== '')
+		.map((chunk) => `${indent}${chunk}`)
+		.join(',\n');
+	const next = `${text.slice(0, range.start + 1)}${body === '' ? '' : `\n${body}\n`}${text.slice(range.end)}`;
+	return { text: next, removed };
 }
 
 /**
@@ -2232,25 +2417,7 @@ function addObjectEntries(text, block, indent) {
 	if (start === -1) throw new ForgeError('这个文件里找不到导出的对象，无法追加');
 	const end = matchingBrace(text, start);
 	if (end === -1) throw new ForgeError('这个文件的括号不配对，无法追加');
-	const body = (() => {
-		const lines = block.split('\n').filter((line) => line.trim() !== '');
-		if (lines.length === 0) throw new ForgeError('没有可追加的内容');
-		// The block comes from a generated file that is already indented one
-		// level, so strip its common indent before re-indenting for this pack.
-		const common = Math.min(...lines.map((line) => (/^\s*/.exec(line) ?? [''])[0].length));
-		return lines.map((line) => `${indent}${line.slice(common)}`).join('\n');
-	})();
-	const headRaw = text.slice(0, end);
-	const tail = text.slice(end);
-	// The previous last entry must be followed by a comma, or the splice is
-	// invalid. It can end with `}` (an object), `"` (a string), a digit or `]`,
-	// so the check is on the last significant character, not on `}` alone.
-	const trimmed = headRaw.replace(/[ \t\r\n]+$/, '');
-	const lastChar = trimmed.slice(-1);
-	const needsComma = lastChar !== '' && lastChar !== '{' && lastChar !== ',';
-	const head = needsComma ? `${trimmed},${headRaw.slice(trimmed.length)}` : headRaw;
-	const open = head.endsWith('\n') ? head : `${head}\n`;
-	return `${open}${body}\n${tail}`;
+	return addAtRange(text, { start, end }, block, indent);
 }
 
 /**
@@ -2319,65 +2486,11 @@ function entryKey(chunk) {
  * @returns the patched text plus the keys that were actually removed.
  */
 function removeObjectEntries(text, keys) {
-	const wanted = new Set((keys ?? []).filter((key) => typeof key === 'string' && key !== ''));
-	if (wanted.size === 0) return { text, removed: [] };
 	const start = findExportedObject(text);
 	if (start === -1) return { text, removed: [] };
 	const end = matchingBrace(text, start);
 	if (end === -1) return { text, removed: [] };
-	const inner = text.slice(start + 1, end);
-	const chunks = [];
-	let depth = 0;
-	let quote = null;
-	let current = '';
-	for (let index = 0; index < inner.length; index += 1) {
-		const char = inner[index];
-		current += char;
-		if (quote !== null) {
-			if (char === '\\') {
-				index += 1;
-				current += inner[index] ?? '';
-				continue;
-			}
-			if (char === quote) quote = null;
-			continue;
-		}
-		if (char === '"' || char === "'" || char === '`') {
-			quote = char;
-			continue;
-		}
-		if (char === '{' || char === '[' || char === '(') {
-			depth += 1;
-			continue;
-		}
-		if (char === '}' || char === ']' || char === ')') {
-			depth -= 1;
-			continue;
-		}
-		if (depth === 0 && char === ',') {
-			chunks.push(current);
-			current = '';
-		}
-	}
-	if (current.trim() !== '') chunks.push(current);
-	const removed = [];
-	const kept = [];
-	for (const chunk of chunks) {
-		const key = entryKey(chunk);
-		if (key !== '' && wanted.has(key)) {
-			removed.push(key);
-			continue;
-		}
-		kept.push(chunk.replace(/^[\s,]+/, '').replace(/[\s,]+$/, ''));
-	}
-	if (removed.length === 0) return { text, removed: [] };
-	const indent = entryIndent(text);
-	const body = kept
-		.filter((chunk) => chunk !== '')
-		.map((chunk) => `${indent}${chunk}`)
-		.join(',\n');
-	const next = `${text.slice(0, start + 1)}${body === '' ? '' : `\n${body}\n`}${text.slice(end)}`;
-	return { text: next, removed };
+	return removeAtRange(text, { start, end }, keys);
 }
 
 /** @returns the display names of the packs the checkout registers. */
@@ -2681,6 +2794,86 @@ function appendToExistingPack(nonameRoot, packId, record, files, logger, options
 	return { steps, backupDir };
 }
 
+/**
+ * Mirror one installed general into the bundle the game really loads.
+ *
+ * A built checkout serves `dist/`, not `apps/core`, so a general spliced into
+ * the source pack alone never shows up in the game: the 武将 list simply does
+ * not contain it. The built bundles keep the same
+ * `const characters / skills / translates / pinyins` tables, so the very same
+ * entries are spliced into `dist/character/<pack>.js` here, with a backup and a
+ * parse check; a bundle that would no longer compile is left untouched.
+ * @param record - the record being installed.
+ * @param files - the record's own file contents.
+ * @returns `{ steps, synced }`.
+ */
+function syncDistBundle(nonameRoot, packId, record, files, logger, options = {}) {
+	const file = join(nonameRoot, 'dist', 'character', `${packId}.js`);
+	const steps = [];
+	if (!isFile(file)) {
+		steps.push(`没有 dist/character/${packId}.js，跳过构建产物同步（开发模式或还没构建过）`);
+		return { steps, synced: false };
+	}
+	const entries = recordEntries(record, files);
+	const characterId = String(record.ids?.character ?? '');
+	const general = String(record.form?.name ?? record.name ?? '');
+	const overwrite = options.overwrite === true;
+	const translateLines = entries.translateLines.slice();
+	// A generated file may omit the id → name line; the same gap would render the
+	// general as a bare id in the built game as well.
+	if (characterId !== '' && general !== '' && !translateLines.some((line) => entryKey(line) === characterId)) {
+		translateLines.push(`${characterId}: ${JSON.stringify(general)},`);
+	}
+	const pinyinLines = entries.pinyinLines.slice();
+	const tokens = Array.isArray(record.form?.pinyin) ? record.form.pinyin.map((part) => String(part ?? '')).filter((part) => part !== '') : [];
+	if (general !== '' && tokens.length > 0 && !pinyinLines.some((line) => entryKey(line) === general)) {
+		pinyinLines.push(`${JSON.stringify(general)}: [${tokens.map((part) => `"${part}"`).join(', ')}],`);
+	}
+	const keysOf = (lines) => lines.map((line) => entryKey(line)).filter((key) => key !== '');
+	const plan = [
+		{ table: 'characters', block: asEntry(entries.characterBody), keys: [characterId] },
+		{
+			table: 'skills',
+			block: entries.skills.map(asEntry).filter((item) => item !== '').join('\n'),
+			keys: (record.ids?.skills ?? []).map(String).filter((id) => id !== ''),
+		},
+		{ table: 'translates', block: translateLines.join('\n'), keys: keysOf(translateLines) },
+		{ table: 'pinyins', block: pinyinLines.join('\n'), keys: keysOf(pinyinLines) },
+	];
+	const before = readFileSync(file, 'utf8');
+	let text = before;
+	for (const item of plan) {
+		if (item.block === '') continue;
+		if (findConstObject(text, item.table) === null) {
+			steps.push(`dist/character/${packId}.js 里没有 ${item.table} 表，跳过这一项`);
+			continue;
+		}
+		if (overwrite) {
+			const range = findConstObject(text, item.table);
+			if (range !== null) text = removeAtRange(text, range, item.keys).text;
+		}
+		const range = findConstObject(text, item.table);
+		if (range === null) continue;
+		try {
+			text = addAtRange(text, range, item.block, entryIndent(text));
+		} catch (error) {
+			logger?.warn('dsh-noname: could not patch dist bundle %s (%s)', file, error?.message ?? error);
+			return { steps: [...steps, `dist/character/${packId}.js 没能同步（${error?.message ?? error}）`], synced: false };
+		}
+	}
+	if (text === before) return { steps, synced: false };
+	if (!balances(text) || !parsesAsModule(text)) {
+		return { steps: [...steps, `dist/character/${packId}.js 同步后无法解析，已保持原样；用启动器重建一次`], synced: false };
+	}
+	const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+	const backupDir = join(dataDir(), 'backups', `${stamp}-${packId}-dist`);
+	mkdirSync(backupDir, { recursive: true });
+	writeFileSync(join(backupDir, `${packId}.js`), before, 'utf8');
+	writeFileSync(file, text, 'utf8');
+	steps.push(`已同步构建产物 dist/character/${packId}.js（游戏加载的是 dist，不是 apps/core 源码）`);
+	return { steps, synced: true };
+}
+
 /* -------------------------------------------------------------------------- */
 /* Workspace and records                                                      */
 /* -------------------------------------------------------------------------- */
@@ -2865,6 +3058,7 @@ function recordMeta(record) {
 		skills: formSkillNames(record),
 		packId: String(record.ids?.pack ?? record.form?.packName ?? ''),
 		charId: String(record.ids?.character ?? record.form?.characterId ?? ''),
+		thinkingChars: String(record.thinking ?? '').length,
 		portrait,
 		generator: String(record.generator ?? 'template'),
 		version: displayVersion(record),
@@ -3073,6 +3267,10 @@ export function apply(ctx) {
 		name: job.name,
 		startedAt: job.startedAt,
 		recordId: job.result?.id ?? null,
+		// Live reasoning from the model, which the 制作中 tab renders like a chat
+		// thinking block; the same text is saved with the record on success.
+		thinking: job.thinking ?? '',
+		thinkingChars: String(job.thinking ?? '').length,
 	});
 
 	/** @returns the full view of one job, including a finished payload. */
@@ -3106,16 +3304,21 @@ export function apply(ctx) {
 			abort: controller,
 			result: null,
 			error: null,
+			thinking: '',
 		};
 		jobs.set(id, job);
 		pruneJobs();
 		// A job outlives the request that started it, so it needs its own ceiling.
 		const guard = setTimeout(() => controller.abort(), JOB_TIMEOUT_MS);
+		/** Append one reasoning delta so a polling panel sees it grow. */
+		const think = (piece) => {
+			job.thinking = appendThinking(job.thinking, piece);
+		};
 		(async () => {
 			try {
 				job.result = await runner(controller.signal, (stage) => {
 					job.stage = stage;
-				});
+				}, think);
 				job.status = 'done';
 				if (options.clearDraft === true) {
 					// The form became a record, so the draft has done its job.
@@ -3135,11 +3338,15 @@ export function apply(ctx) {
 
 	/** @returns the background job that generates one new character. */
 	const startJob = (rawForm, options = {}) =>
-		startTask({ kind: 'generate', name: rawForm?.name, clearDraft: true }, (signal, report) => runGenerate(rawForm, signal, report, options));
+		startTask({ kind: 'generate', name: rawForm?.name, clearDraft: true }, (signal, report, think) =>
+			runGenerate(rawForm, signal, report, { ...options, think }),
+		);
 
 	/** @returns the background job that iterates one existing record. */
 	const startOptimizeJob = (source, options) =>
-		startTask({ kind: 'optimize', name: source.name, stage: 'matching' }, (signal, report) => optimizeRecord(source, options, signal, report));
+		startTask({ kind: 'optimize', name: source.name, stage: 'matching' }, (signal, report, think) =>
+			optimizeRecord(source, { ...options, think }, signal, report),
+		);
 
 	/**
  * Ask the model for the pinyin of one Chinese name.
@@ -3251,6 +3458,12 @@ async function autoPinyin(ctx, route, name, signal) {
 		const normalized = normalizeForm(raw);
 		if (!normalized.ok) throw new ForgeError(normalized.error);
 		if (workspace === null) throw new ForgeError('请先选择工作区文件夹');
+		// One draft at a time: 制作中 is a single slot, so a second generation
+		// would either orphan the first or silently overwrite its folder.
+		const pending = listRecords(workspace, ctx.logger).find((record) => record.status === 'working');
+		if (pending !== undefined) {
+			throw new ForgeError(`制作中已有「${String(pending.name ?? pending.id)}」，先完成或删除它，再制作下一个武将`);
+		}
 		const form = normalized.form;
 		if (report !== undefined) report('matching');
 		const lib = library();
@@ -3278,6 +3491,12 @@ async function autoPinyin(ctx, route, name, signal) {
 		// it is written, pitfalls show what breaks it.
 		const pitfallLib = loadPitfalls(ctx.logger);
 		const pitfallMatches = pitfallsFor(pitfallLib, form);
+		// Reasoning is kept for the 制作中 tab: the same text the chat UI would show.
+		let thinking = '';
+		const think = (piece) => {
+			thinking = appendThinking(thinking, piece);
+			if (typeof options.think === 'function') options.think(piece);
+		};
 		const generated = await generateFiles(
 			ctx,
 			form,
@@ -3286,7 +3505,7 @@ async function autoPinyin(ctx, route, name, signal) {
 			signal,
 			effectiveRoute(),
 			null,
-			{ compress: options.compress === true, pitfalls: pitfallMatches },
+			{ compress: options.compress === true, pitfalls: pitfallMatches, think },
 		);
 		if (signal?.aborted) throw new ForgeError('生成已取消，没有写入任何文件');
 		if (!form.groupKnown) {
@@ -3343,6 +3562,8 @@ async function autoPinyin(ctx, route, name, signal) {
 				pitfalls: pitfallMatches.map((entry) => ({ id: entry.id, title: entry.title, category: entry.category, severity: entry.severity })),
 				generator: generated.generator,
 			},
+			// The model's own reasoning for this run, shown in the 制作中 tab.
+			thinking: capThinking(thinking),
 			warnings: generated.warnings,
 		};
 		writeJson(join(dir, 'record.json'), record);
@@ -3421,33 +3642,42 @@ async function autoPinyin(ctx, route, name, signal) {
 		if (characterId !== '') {
 			const imageDir = join(settings.nonameRoot, 'apps', 'core', 'image', 'character');
 			mkdirSync(imageDir, { recursive: true });
+			// The served copy under dist/image is a separate file, not a link.
+			const distImageDir = join(settings.nonameRoot, 'dist', 'image', 'character');
+			const writePortrait = (buffer) => {
+				writeFileSync(join(imageDir, `${characterId}.jpg`), buffer);
+				if (existsSync(join(settings.nonameRoot, 'dist', 'image'))) {
+					mkdirSync(distImageDir, { recursive: true });
+					writeFileSync(join(distImageDir, `${characterId}.jpg`), buffer);
+					return true;
+				}
+				return false;
+			};
 			if (jpeg !== null) {
 				// The panel converted the crop to JPEG, which is what the engine expects.
-				writeFileSync(join(imageDir, `${characterId}.jpg`), parseDataUrl(jpeg).buffer);
-				steps.push(`已写入 image/character/${characterId}.jpg（面板转换的 JPEG）`);
+				const alsoBuilt = writePortrait(parseDataUrl(jpeg).buffer);
+				steps.push(`已写入 image/character/${characterId}.jpg（面板转换的 JPEG${alsoBuilt ? '，dist/image 也同步了' : ''}）`);
 			} else if (isFile(portrait)) {
-				cpSync(portrait, join(imageDir, `${characterId}.jpg`));
-				steps.push(`已写入 image/character/${characterId}.jpg`);
+				const alsoBuilt = writePortrait(readFileSync(portrait));
+				steps.push(`已写入 image/character/${characterId}.jpg${alsoBuilt ? '，dist/image 也同步了' : ''}`);
 			}
 		}
 		steps.push(`${pack} 包本来就已登记，无需改 package.js`);
+		// A built game reads dist/, not the source that was just patched, so the
+		// same entries go into the bundle the game actually loads.
+		const synced = syncDistBundle(settings.nonameRoot, pack, record, files, ctx.logger, { overwrite: options.overwrite === true });
+		steps.push(...synced.steps);
 		steps.push('游戏里需要刷新/重开，并在「菜单 → 武将」里确认该包已开启，新武将才会出现');
-		// A built game reads dist/, not the source that was just patched.
-		const distFile = join(settings.nonameRoot, 'dist', 'character', `${pack}.js`);
-		if (isFile(distFile)) {
-			let built = '';
-			try {
-				built = readFileSync(distFile, 'utf8');
-			} catch {
-				built = '';
-			}
-			steps.push(
-				built.includes(characterId)
-					? `构建产物 dist/character/${pack}.js 里已经有 ${characterId}`
-					: `检测到你在用构建产物：dist/character/${pack}.js 里还没有 ${characterId}，需要用启动器 [2]「构建并预览」或 [3]「仅重建」，或者改用 [1] 开发模式`,
-			);
-		}
-		return { packDir: target, charId: characterId, packageRegistered: true, steps, backupDir, mode: options.overwrite === true ? 'overwrite' : 'append', packId: pack };
+		return {
+			packDir: target,
+			charId: characterId,
+			packageRegistered: true,
+			distSynced: synced.synced,
+			steps,
+			backupDir,
+			mode: options.overwrite === true ? 'overwrite' : 'append',
+			packId: pack,
+		};
 	};
 
 	/**
@@ -3511,9 +3741,16 @@ async function autoPinyin(ctx, route, name, signal) {
 					{ compressed: compact, pitfalls: pitfallMatches },
 				),
 		};
+		// Reasoning is kept for the 制作中 tab, exactly like a generation run.
+		let thinking = '';
+		const think = (piece) => {
+			thinking = appendThinking(thinking, piece);
+			if (typeof options.think === 'function') options.think(piece);
+		};
 		const generated = await generateFiles(ctx, form, unique.slice(0, 4), lib?.snippets?.core ?? [], signal, effectiveRoute(), override, {
 			compress: options.compress === true,
 			pitfalls: pitfallMatches,
+			think,
 		});
 		if (signal?.aborted) throw new ForgeError('优化已取消，没有写入任何文件');
 		const merged = {};
@@ -3597,6 +3834,7 @@ async function autoPinyin(ctx, route, name, signal) {
 				pitfalls: pitfallMatches.map((entry) => ({ id: entry.id, title: entry.title, category: entry.category, severity: entry.severity })),
 				generator: generated.generator,
 			},
+			thinking: capThinking(thinking),
 			warnings,
 			optimizeHint: String(options.hint ?? ''),
 			basedOn: source.id,
@@ -3842,6 +4080,21 @@ async function autoPinyin(ctx, route, name, signal) {
 
 			if (action === 'generate') {
 				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				// One job at a time: a second run would queue behind the first with
+				// no way to tell which progress card belongs to which.
+				const busy = [...jobs.values()].find((job) => job.status === 'running');
+				if (busy !== undefined) {
+					return sendJson(res, 409, { ok: false, error: `已经有一个任务在跑（${String(busy.name || busy.id)}），等它结束再生成` });
+				}
+				// 制作中只有一个位置：同步拦下，面板能立刻弹出提示而不是等任务报错。
+				const pendingDraft =
+					workspace === null ? undefined : listRecords(workspace, ctx.logger).find((record) => record.status === 'working');
+				if (pendingDraft !== undefined) {
+					return sendJson(res, 409, {
+						ok: false,
+						error: `制作中已有「${String(pendingDraft.name ?? pendingDraft.id)}」，先完成或删除它再制作下一个武将`,
+					});
+				}
 				const body = await readJsonBody(req);
 				// The panel may carry the portrait beside the form instead of inside it.
 				const rawForm = body.form !== null && typeof body.form === 'object' ? { ...body.form } : { ...body };
@@ -3987,6 +4240,21 @@ async function autoPinyin(ctx, route, name, signal) {
 				});
 			}
 
+			if (action === 'thinking') {
+				if (method !== 'GET') return sendText(res, 405, 'method not allowed');
+				if (workspace === null) return sendJson(res, 400, { ok: false, error: '请先选择工作区文件夹' });
+				const record = findRecord(workspace, url.searchParams.get('id'), ctx.logger);
+				if (record === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
+				const thinking = capThinking(record.thinking);
+				return sendJson(res, 200, {
+					ok: true,
+					id: record.id,
+					name: String(record.name ?? ''),
+					chars: thinking.length,
+					thinking,
+				});
+			}
+
 			if (action === 'record/file') {
 				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
 				if (workspace === null) return sendJson(res, 400, { ok: false, error: '请先选择工作区文件夹' });
@@ -4053,6 +4321,10 @@ async function autoPinyin(ctx, route, name, signal) {
 			if (action === 'optimize') {
 				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
 				if (workspace === null) return sendJson(res, 400, { ok: false, error: '请先选择工作区文件夹' });
+				const runningOptimize = [...jobs.values()].find((job) => job.status === 'running');
+				if (runningOptimize !== undefined) {
+					return sendJson(res, 409, { ok: false, error: `已经有一个任务在跑（${String(runningOptimize.name || runningOptimize.id)}），等它结束再优化` });
+				}
 				const body = await readJsonBody(req);
 				const source = findRecord(workspace, body.id, ctx.logger);
 				if (source === null) return sendJson(res, 404, { ok: false, error: '记录不存在' });
@@ -4592,9 +4864,17 @@ export const __internal = {
 	compactSource,
 	measurePrompt,
 	entryKey,
+	costScopeIssues,
+	appendThinking,
+	capThinking,
 	removeObjectEntries,
 	recordEntries,
 	appendToExistingPack,
+	syncDistBundle,
+	findConstObject,
+	addAtRange,
+	removeAtRange,
+	splitObjectEntries,
 	listPacks,
 	parsesAsModule,
 	asEntry,

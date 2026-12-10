@@ -371,6 +371,130 @@ try {
 	rmSync(scanRoot, { recursive: true, force: true });
 }
 
+console.log('11) 构建产物同步（dist）');
+const distHome = mkdtempSync(join(tmpdir(), 'dsh-noname-disthome-'));
+const distRoot = mkdtempSync(join(tmpdir(), 'dsh-noname-distroot-'));
+const homeForDist = process.env.DSH_HOME;
+process.env.DSH_HOME = distHome;
+try {
+	// A built checkout serves dist/, so the same entries have to land there too.
+	const bundle = [
+		'import { game } from "noname";',
+		'const characters = {',
+		'  keep_me: {',
+		'    sex: "male",',
+		'  },',
+		'};',
+		'const pinyins = {};',
+		'const skills = {',
+		'  keep_skill: {',
+		'    forced: true,',
+		'  },',
+		'};',
+		'const translates = {',
+		'  keep_me: "留着",',
+		'};',
+		'const characterTitles = {};',
+		'game.import("character", function () {',
+		'  return { name: "testpack", character: { ...characters }, skill: { ...skills }, translate: { ...translates }, pinyins: { ...pinyins } };',
+		'});',
+		'',
+	].join('\n');
+	const bundleFile = join(distRoot, 'dist', 'character', 'testpack.js');
+	mkdirSync(join(distRoot, 'dist', 'character'), { recursive: true });
+	writeFileSync(bundleFile, bundle, 'utf8');
+	const record = {
+		id: 'sync-test',
+		name: built.form.name,
+		form: { ...built.form, packName: 'testpack' },
+		ids: { pack: 'testpack', character: built.form.characterId, skills: built.form.skills.map((skill) => skill.id) },
+	};
+	const synced = __internal.syncDistBundle(distRoot, 'testpack', record, built.files, { warn() {} }, {});
+	const after = readFileSync(bundleFile, 'utf8');
+	check('同步成功', synced.synced === true, JSON.stringify(synced.steps));
+	check('武将进入 dist 的角色表', new RegExp(`\\n\\s*${built.form.characterId}\\s*:`).test(after));
+	check('技能进入 dist 的技能表', built.form.skills.every((skill) => new RegExp(`\\n\\s*${skill.id}\\s*:`).test(after)));
+	check('translate 进入 dist', built.form.skills.every((skill) => after.includes(`${skill.id}_info`)));
+	check('拼音进入 dist', after.includes(`"${built.form.name}": [`));
+	check('原有条目没被破坏', after.includes('keep_me') && after.includes('keep_skill'));
+	check('同步后仍可解析', __internal.balances(after) && __internal.parsesAsModule(after));
+	// Overwriting must replace the entry instead of adding a second copy.
+	const files2 = {
+		...built.files,
+		'character.js': built.files['character.js'].replace(/hp:\s*-?\d+/, 'hp: 9'),
+	};
+	const again = __internal.syncDistBundle(distRoot, 'testpack', record, files2, { warn() {} }, { overwrite: true });
+	const twice = readFileSync(bundleFile, 'utf8');
+	const duplicated = (twice.match(new RegExp(`^[ \\t]*${built.form.characterId}\\s*:\\s*\\{`, 'gm')) ?? []).length;
+	check('覆盖安装不会写出第二份', again.synced === true && duplicated === 1, `synced=${again.synced} count=${duplicated}`);
+	check('覆盖安装写的是新内容', /hp:\s*9/.test(twice), twice.slice(0, 120));
+} finally {
+	if (homeForDist === undefined) delete process.env.DSH_HOME;
+	else process.env.DSH_HOME = homeForDist;
+	rmSync(distHome, { recursive: true, force: true });
+	rmSync(distRoot, { recursive: true, force: true });
+}
+
+console.log('12) 模板技能不会有 skillId 作用域错误');
+const scopeForm = {
+	name: '试验三',
+	prefix: '',
+	pinyin: ['shi', 'yan', 'san'],
+	sex: 'male',
+	group: 'qun',
+	hp: 4,
+	packName: 'shiyan3',
+	skills: [
+		{ name: '试锋', description: '当一名角色受到伤害后，你可以摸一张牌。', categories: ['trigger'] },
+		{ name: '试刃', description: '当一名角色使用【杀】指定目标后，你可以弃置一张牌。', categories: ['trigger'] },
+	],
+};
+const scopeBuilt = build(scopeForm);
+check('模板的 cost 不再引用 content 里的 skillId', !/get\.prompt2\(skillId\)/.test(scopeBuilt.files['skill.js']));
+check('模板的 cost 通过作用域检查', __internal.costScopeIssues(scopeBuilt.files['skill.js']).length === 0);
+const brokenCost = scopeBuilt.files['skill.js'].replace(/get\.prompt2\("[a-z0-9_]+"\)/, 'get.prompt2(skillId)');
+check('体检会拦下 cost 里的 skillId', __internal.inspectFile('skill.js', brokenCost, scopeBuilt.form) !== null, '没有报错');
+check('作用域检查能点出技能 id', __internal.costScopeIssues(brokenCost).length > 0, JSON.stringify(__internal.costScopeIssues(brokenCost)));
+
+console.log('13) 优化只回写改动过的文件');
+const translateOnly = `export default {\n\t${built.form.characterId}: "试验武将",\n${built.form.skills.map((skill) => `\t${skill.id}_info: "描述"`).join(',\n')},\n};\n`;
+const partialLlm = makeLlm([
+	{ type: 'text-delta', text: JSON.stringify({ files: { 'translate.js': translateOnly }, notes: ['只改了文案'] }) },
+	{ type: 'finish', reason: { kind: 'stop' } },
+]);
+const partialCtx = { get: (key) => (key === 'llm' ? partialLlm : undefined), logger: { warn() {} } };
+const partialOut = await __internal.generateFiles(partialCtx, built.form, [], [], undefined, { provider: 'p', model: 'm' }, {
+	system: 's',
+	user: 'u',
+});
+check('没给的文件不会被模板覆盖', partialOut.files['skill.js'] === undefined, JSON.stringify(Object.keys(partialOut.files)));
+check('给的文件照旧写回', typeof partialOut.files['translate.js'] === 'string');
+check('沿用上一版的提示写在警告里', partialOut.warnings.some((line) => line.includes('沿用上一版')), JSON.stringify(partialOut.warnings.slice(-2)));
+
+console.log('14) 思考过程（reasoning）');
+const reasoningLlm = {
+	stream: async function* () {
+		yield { type: 'block-start', index: 0, blockType: 'reasoning' };
+		yield { type: 'reasoning-delta', index: 0, text: '先看技能描述，' };
+		yield { type: 'reasoning-delta', index: 0, text: '再找相似的范例。' };
+		yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: '' } };
+		yield { type: 'text-delta', index: 1, text: '{"files":{}}' };
+		yield { type: 'finish', reason: { kind: 'stop' } };
+	},
+};
+const seenReasoning = [];
+const reasoningOut = await __internal.streamOnce(reasoningLlm, { provider: 'p', model: 'm' }, {
+	system: 's',
+	user: 'u',
+	onReasoning: (piece) => seenReasoning.push(piece),
+});
+check('streamOnce 收集 reasoning', reasoningOut.reasoning === '先看技能描述，再找相似的范例。', JSON.stringify(reasoningOut.reasoning));
+check('reasoning 边到边回调', seenReasoning.join('') === reasoningOut.reasoning, JSON.stringify(seenReasoning));
+check('思考内容不会混进正文', reasoningOut.text === '{"files":{}}', JSON.stringify(reasoningOut.text));
+const longThinking = 'x'.repeat(30000);
+check('思考过长时只留尾部', __internal.capThinking(longThinking).length === 24000 && __internal.capThinking(longThinking).endsWith('x'));
+check('追加思考会自己截尾', __internal.appendThinking('a'.repeat(23999), 'bc').length === 24000 && __internal.appendThinking('a'.repeat(23999), 'bc').endsWith('bc'));
+
 console.log('');
 if (failures > 0) {
 	console.log(`${failures} 项失败`);

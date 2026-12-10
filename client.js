@@ -160,6 +160,7 @@ window.__ModuleLoader__.load({
 			usageSum: '累计 {tokens} tokens · 缓存命中 {rate} · {calls} 次生成',
 
 			tabMake: '制作',
+			tabWorking: '制作中',
 			tabHistory: '历史记录',
 			tabFavorite: '收藏',
 			historyLimit: '最多保留最近 30 条；超出后删除最旧的一条。',
@@ -181,6 +182,7 @@ window.__ModuleLoader__.load({
 			recDelete: '删除',
 			recOpenFolder: '打开文件夹',
 			recDeleteConfirm: '删除「{name}」？目录会被整个删掉，无法恢复。',
+			recDeleteWait: '{sec} 秒后可确认',
 			recConfirmYes: '确认删除',
 			recConfirmNo: '取消',
 			recNoPortrait: '无立绘',
@@ -194,7 +196,7 @@ window.__ModuleLoader__.load({
 			optLead: '当前 {version} · 优化会生成一条新记录，旧版本保留',
 			optHint: '这一轮要修的点（留空就让 AI 自查）',
 			optHintPlaceholder: '例如：觉醒技在判定阶段后不再触发，顺手修掉',
-			optAutoInstall: '同时自动安装到无名杀',
+			optAutoInstall: '同时自动安装到游戏',
 			optOverwrite: '覆盖旧武将代码（直接覆盖安装）',
 			optOverwriteHint: '勾上后这次优化会直接覆盖安装到所选包，同 id 的旧武将代码被替换掉；改动前的文件仍会备份。',
 			optStart: '开始优化',
@@ -234,7 +236,7 @@ window.__ModuleLoader__.load({
 			fieldHp: '体力值',
 			fieldMaxHp: '体力上限',
 			fieldHujia: '护甲数',
-			autoInstall: '生成后自动安装到无名杀',
+			autoInstall: '自动安装到游戏',
 			autoInstallHint: '生成成功后写进上面识别到的无名杀目录。',
 			ctxSize: '上下文 ≈ {tokens} tokens',
 			ctxSizeWithMax: '上下文 ≈ {tokens} / 输出上限 {max} tokens',
@@ -279,6 +281,8 @@ window.__ModuleLoader__.load({
 			skillCodeHide: '收起代码',
 			skillScore: '相似度 {pct}%',
 			skillPack: '包 {pack}',
+			skillNo: '#',
+			skillRowHead: '技能名 / 类别 / 描述',
 
 			portraitTitle: '立绘',
 			portraitNone: '还没有选择图片',
@@ -290,8 +294,25 @@ window.__ModuleLoader__.load({
 			portraitRotate: '旋转',
 			portraitHint: '拖动移动 · 滑块缩放或旋转（滚轮不会改数值）；取景框 3:4 竖版，导出 600×800 PNG。',
 			portraitReady: '立绘已取景',
+			portraitOpen: '选择立绘',
+			portraitEmptyHint: '点击选图',
+			portraitEdit: '调整立绘',
+			portraitModalTitle: '调整立绘',
+			portraitModalHint: '取景框里拖动图片；下面的滑块调整缩放与旋转。点「完成」后立绘区只显示这一帧。',
+			portraitDone: '完成',
+			portraitClose: '取消',
+
+			thinkingTitle: 'AI 思考过程',
+			thinkingHint: '模型返回的 reasoning，只存在本机；换个模型或这一轮没开思考就没有内容。',
+			thinkingEmpty: '这一轮没有思考内容',
+			thinkingLive: '正在思考…',
+			thinkingChars: '{chars} 字',
+			thinkingShow: '展开',
+			thinkingHide: '收起',
+			thinkingOf: '{name} · 本轮',
 
 			generate: '生成武将',
+			generateDraftBusy: '制作中已有「{name}」，先完成或删除它再生成',
 			generateCancel: '取消生成',
 			generateElapsed: '已用时 {sec} 秒',
 			generatePhase0: '正在识别拼音',
@@ -429,6 +450,7 @@ window.__ModuleLoader__.load({
 			usageSum: '{tokens} tokens total · cache hit {rate} · {calls} generations',
 
 			tabMake: 'Create',
+			tabWorking: 'In progress',
 			tabHistory: 'History',
 			tabFavorite: 'Favorites',
 			historyLimit: 'The 30 most recent records are kept; older ones are dropped.',
@@ -450,6 +472,7 @@ window.__ModuleLoader__.load({
 			recDelete: 'Delete',
 			recOpenFolder: 'Open folder',
 			recDeleteConfirm: 'Delete "{name}"? The folder is removed for good.',
+			recDeleteWait: 'Confirm in {sec}s',
 			recConfirmYes: 'Delete',
 			recConfirmNo: 'Cancel',
 			recNoPortrait: 'No portrait',
@@ -463,7 +486,7 @@ window.__ModuleLoader__.load({
 			optLead: 'Current {version} · optimizing writes a new record and keeps the old version',
 			optHint: 'What to fix in this round (leave it empty and the model self-reviews)',
 			optHintPlaceholder: 'e.g. the awakening skill stops triggering after the judgement phase; fix that too',
-			optAutoInstall: 'Also install into Noname',
+			optAutoInstall: 'Also install into the game',
 			optOverwrite: 'Overwrite the old general code (install over it)',
 			optOverwriteHint: 'When checked, this run installs straight into the chosen pack and replaces the general with the same id; the previous files are still backed up.',
 			optStart: 'Start optimizing',
@@ -503,7 +526,7 @@ window.__ModuleLoader__.load({
 			fieldHp: 'HP',
 			fieldMaxHp: 'Max HP',
 			fieldHujia: 'Armor',
-			autoInstall: 'Install into Noname after generating',
+			autoInstall: 'Install into the game',
 			autoInstallHint: 'Writes into the Noname folder detected above once generation succeeds.',
 			ctxSize: 'Context ≈ {tokens} tokens',
 			ctxSizeWithMax: 'Context ≈ {tokens} / output limit {max} tokens',
@@ -548,6 +571,8 @@ window.__ModuleLoader__.load({
 			skillCodeHide: 'Hide code',
 			skillScore: 'score {pct}%',
 			skillPack: 'pack {pack}',
+			skillNo: '#',
+			skillRowHead: 'Name / category / description',
 
 			portraitTitle: 'Portrait',
 			portraitNone: 'No image selected yet',
@@ -559,8 +584,25 @@ window.__ModuleLoader__.load({
 			portraitRotate: 'Rotate',
 			portraitHint: 'Drag to move, sliders to zoom or rotate (the wheel never changes a value). The frame is 3:4 portrait; export is 600×800 PNG.',
 			portraitReady: 'Portrait captured',
+			portraitOpen: 'Choose portrait',
+			portraitEmptyHint: 'Click to pick',
+			portraitEdit: 'Adjust portrait',
+			portraitModalTitle: 'Adjust portrait',
+			portraitModalHint: 'Drag inside the frame; the sliders zoom and rotate. After "Done" the portrait area shows only that frame.',
+			portraitDone: 'Done',
+			portraitClose: 'Cancel',
+
+			thinkingTitle: 'Model reasoning',
+			thinkingHint: 'The reasoning the model returned, kept on this machine only. No reasoning means the model did not stream any.',
+			thinkingEmpty: 'No reasoning for this run',
+			thinkingLive: 'Thinking…',
+			thinkingChars: '{chars} chars',
+			thinkingShow: 'Show',
+			thinkingHide: 'Hide',
+			thinkingOf: '{name} · this run',
 
 			generate: 'Generate general',
+			generateDraftBusy: 'Drafts already hold "{name}" — finish or delete it first',
 			generateCancel: 'Cancel',
 			generateElapsed: '{sec}s elapsed',
 			generatePhase0: 'Reading the pinyin',
@@ -816,7 +858,12 @@ window.__ModuleLoader__.load({
 .nn-matchDesc{margin:2px 0 0;font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .nn-matchCode{margin:4px 0 0}
 .nn-records{display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:8px}
-.nn-record{display:flex;flex-direction:column;gap:6px;min-width:0;padding:8px 10px;border:.5px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-base)}
+/* 收藏页：固定大小的宫格，卡片不随文字或确认条伸缩 */
+.nn-records[data-kind=favorite]{grid-template-columns:repeat(auto-fill,200px);justify-content:start}
+.nn-records[data-kind=favorite] .nn-record{height:272px;box-sizing:border-box;overflow:hidden}
+.nn-records[data-kind=favorite] .nn-recordName,.nn-records[data-kind=favorite] .nn-recordMeta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
+.nn-records[data-kind=favorite] .nn-recordActions{margin-top:auto}
+.nn-record{position:relative;display:flex;flex-direction:column;gap:6px;min-width:0;padding:8px 10px;border:.5px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-base)}
 .nn-recordTop{display:flex;gap:8px;min-width:0}
 .nn-thumb{flex:none;display:flex;align-items:center;justify-content:center;width:44px;height:58px;border:.5px solid var(--dsw-alias-border-l1);border-radius:6px;overflow:hidden;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}
 .nn-thumb img{display:block;width:100%;height:100%;object-fit:cover}
@@ -825,7 +872,14 @@ window.__ModuleLoader__.load({
 .nn-recordName{font-size:14px;font-weight:600;line-height:20px;overflow-wrap:anywhere}
 .nn-recordMeta{font-size:12.5px;line-height:17px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .nn-recordActions{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px}
-.nn-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;padding:6px 8px;border-radius:8px;background:color-mix(in oklab,var(--dsw-alias-state-error-primary) 8%,transparent);font-size:12.5px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
+/* 删除确认是贴在卡片底部的固定高度条，文字一律省略，不会把卡片撑变形 */
+.nn-confirm{position:absolute;left:0;right:0;bottom:0;height:36px;box-sizing:border-box;display:flex;align-items:center;gap:4px;padding:4px 6px;overflow:hidden;border-top:.5px solid color-mix(in oklab,var(--dsw-alias-state-error-primary) 40%,transparent);border-radius:0 0 10px 10px;background:color-mix(in oklab,var(--dsw-alias-state-error-primary) 10%,var(--dsw-alias-bg-base));font-size:12px;line-height:16px;color:var(--dsw-alias-state-error-primary)}
+.nn-confirmText{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 勾选式开关 */
+.nn-check{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-primary);cursor:pointer;user-select:none}
+.nn-checkBox{width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary);cursor:pointer}
+.nn-check[data-disabled=true]{opacity:.45;cursor:not-allowed}
+.nn-check[data-disabled=true] .nn-checkBox{cursor:not-allowed}
 .nn-resultBar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-bottom:8px}
 .nn-resultName{font-size:15px;font-weight:600;line-height:23px;overflow-wrap:anywhere}
 .nn-analysis{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:.5px solid var(--dsw-alias-border-l1);border-radius:10px;margin-bottom:8px}
@@ -868,6 +922,42 @@ window.__ModuleLoader__.load({
 .nn-treeItem{width:auto}
 .nn-metaValue{max-width:100%}
 .nn-catWrap{max-width:min(50%,240px)}
+}
+/* 立绘与武将信息并列：左边只有立绘框，点开才进弹窗调整 */
+.nn-identityRow{display:grid;grid-template-columns:132px minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:start}
+.nn-identityCol{display:flex;flex-direction:column;gap:6px;min-width:0}
+.nn-identityCol .nn-field{margin-top:0}
+.nn-hpRow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.nn-portraitFrame{position:relative;width:132px;height:176px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;overflow:hidden;border:.5px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-2);cursor:pointer}
+.nn-portraitFrame:hover{border-color:var(--dsw-alias-brand-primary)}
+.nn-portraitFrame:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.nn-portraitImg{display:block;width:100%;height:100%;object-fit:cover}
+.nn-portraitEmpty{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary)}
+.nn-portraitBadge{position:absolute;left:0;right:0;bottom:0;padding:3px 4px;font-size:11px;line-height:14px;text-align:center;color:var(--dsw-alias-label-secondary);background:color-mix(in oklab,var(--dsw-alias-bg-base) 82%,transparent)}
+/* 技能一行：序号 · 技能名 · 类别 · 描述 · 删除 */
+.nn-skillRow{display:grid;grid-template-columns:18px minmax(96px,132px) minmax(110px,160px) minmax(0,1fr) auto;gap:6px;align-items:start}
+.nn-skillRowHead{margin:2px 0 -2px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary)}
+.nn-skillRowHead .nn-skillHeadCell{padding:0 2px}
+.nn-skillNo{font-size:12px;line-height:30px;text-align:center;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.nn-skillNameInput{min-width:0}
+.nn-skillDescArea{min-height:54px;resize:vertical}
+.nn-skillRow .nn-catWrap{max-width:100%}
+/* AI 思考过程：像对话里的思考块，可展开、自动跟到底 */
+.nn-think{margin:6px 0 0;padding:8px 10px;max-height:38vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:12.5px;line-height:19px}
+/* 立绘调整弹窗 */
+.nn-modal{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.45)}
+.nn-modalCard{width:min(720px,100%);max-height:88vh;overflow:auto;box-sizing:border-box;padding:12px;border:.5px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-base);box-shadow:0 12px 36px rgba(0,0,0,.28)}
+.nn-modalFoot{display:flex;justify-content:flex-end;gap:6px;margin-top:10px}
+@container (max-width: 900px){
+.nn-identityRow{grid-template-columns:110px minmax(0,1fr)}
+.nn-portraitFrame{width:110px;height:146px}
+}
+@container (max-width: 640px){
+.nn-identityRow{grid-template-columns:minmax(0,1fr)}
+.nn-portraitFrame{width:110px;height:146px;margin:0 auto}
+.nn-skillRow{grid-template-columns:18px minmax(0,1fr)}
+.nn-skillRow>.nn-catWrap,.nn-skillRow>.nn-skillDescArea{grid-column:2}
+.nn-skillRow>.nn-btn{grid-column:2;justify-self:end}
 }
 `;
 
@@ -1574,6 +1664,73 @@ window.__ModuleLoader__.load({
 			);
 		}
 
+		/**
+		 * The model's reasoning, rendered like a chat thinking block.
+		 *
+		 * While a job runs the text streams from `GET /job?id=`; afterwards the
+		 * panel reads the newest draft's stored reasoning, so a finished run is
+		 * still inspectable from the 制作中 tab.
+		 */
+		function ThinkingView(props) {
+			const t = props.t;
+			const job = props.job === null || props.job === undefined ? null : asMap(props.job);
+			const liveText = job === null ? '' : asText(job.thinking, '');
+			const running = job !== null && asText(job.status, '') === 'running';
+			const working = asList(props.working);
+			const newestId = asText(asMap(working[0]).id, '');
+			const useStored = liveText === '' && newestId !== '';
+			const [stored, setStored] = React.useState(null);
+			const [open, setOpen] = React.useState(true);
+			const boxRef = React.useRef(null);
+
+			React.useEffect(() => {
+				if (!useStored) {
+					setStored(null);
+					return undefined;
+				}
+				let cancelled = false;
+				api(`/thinking?id=${encodeURIComponent(newestId)}`, { timeout: 20000, signal: props.signal })
+					.then((payload) => {
+						if (!cancelled) setStored(asMap(payload));
+					})
+					.catch(() => {
+						if (!cancelled) setStored(null);
+					});
+				return () => {
+					cancelled = true;
+				};
+			}, [useStored, newestId, props.signal]);
+
+			const text = liveText !== '' ? liveText : asText(asMap(stored).thinking, '');
+			const who = job !== null ? asText(job.name, '') : asText(asMap(stored).name, '');
+
+			// Follow the tail while it grows, exactly like a chat block.
+			React.useEffect(() => {
+				const node = boxRef.current;
+				if (node === null || node === undefined) return;
+				node.scrollTop = node.scrollHeight;
+			}, [text]);
+
+			return div(
+				'nn-card nn-thinkCard',
+				null,
+				div(
+					'nn-cardHead',
+					null,
+					h('h2', { className: 'nn-cardTitle' }, t('thinkingTitle')),
+					span('nn-cardSub', null, running ? t('thinkingLive') : text === '' ? '' : t('thinkingChars', { chars: text.length })),
+					who === '' ? null : span('nn-tag', null, t('thinkingOf', { name: who })),
+					btn('nn-btn nn-btnSmall', { onClick: () => setOpen(open !== true) }, open === true ? t('thinkingHide') : t('thinkingShow')),
+				),
+				span('nn-hint', null, t('thinkingHint')),
+				open !== true
+					? null
+					: text === ''
+						? span('nn-hint', null, t('thinkingEmpty'))
+						: h('pre', { ref: boxRef, className: 'nn-think' }, text),
+			);
+		}
+
 		/* ------------------------------------------------------------------ *
 		 * Portrait cropper                                                    *
 		 * ------------------------------------------------------------------ */
@@ -1588,17 +1745,21 @@ window.__ModuleLoader__.load({
 			const [image, setImage] = React.useState(null);
 			const [view, setView] = React.useState({ x: 0, y: 0, zoom: 1, angle: 0 });
 			const [sourceName, setSourceName] = React.useState('');
+			// Merely opening the dialog must not overwrite the stored portrait, so
+			// the export only runs after the user actually changes the frame.
+			const [touched, setTouched] = React.useState(false);
 			const viewRef = React.useRef(view);
 			const imageRef = React.useRef(image);
 			viewRef.current = view;
 			imageRef.current = image;
 
 			/** Load one image and reset the frame around it. */
-			const adopt = React.useCallback((nextImage, name) => {
+			const adopt = React.useCallback((nextImage, name, markTouched) => {
 				imageRef.current = nextImage;
 				setImage(nextImage);
 				setSourceName(name);
 				setView(coverView(nextImage));
+				if (markTouched === true) setTouched(true);
 			}, []);
 
 			// An existing record or draft portrait seeds the cropper once.
@@ -1608,7 +1769,7 @@ window.__ModuleLoader__.load({
 				let cancelled = false;
 				loadImage(url)
 					.then((loaded) => {
-						if (!cancelled) adopt(loaded, 'record');
+						if (!cancelled) adopt(loaded, 'record', false);
 					})
 					.catch(() => {});
 				return () => {
@@ -1624,7 +1785,7 @@ window.__ModuleLoader__.load({
 
 			// Hand the exported frame back to the form a beat after the last move.
 			React.useEffect(() => {
-				if (image === null) return undefined;
+				if (image === null || touched !== true) return undefined;
 				const timer = setTimeout(() => {
 					const canvas = document.createElement('canvas');
 					canvas.width = EXPORT_W;
@@ -1637,7 +1798,7 @@ window.__ModuleLoader__.load({
 					}
 				}, 260);
 				return () => clearTimeout(timer);
-			}, [image, view, onChange]);
+			}, [image, view, touched, onChange]);
 
 			// Zoom and rotation come from the sliders only: the canvas deliberately
 			// carries no wheel listener, so scrolling the panel never rescales the
@@ -1651,7 +1812,7 @@ window.__ModuleLoader__.load({
 				try {
 					const dataUrl = await readFileDataUrl(file);
 					const loaded = await loadImage(dataUrl);
-					adopt(loaded, file.name);
+					adopt(loaded, file.name, true);
 				} catch {
 					onError(t('errImage'));
 				}
@@ -1659,6 +1820,7 @@ window.__ModuleLoader__.load({
 
 			const onPointerDown = (event) => {
 				if (image === null) return;
+				setTouched(true);
 				if (typeof event.currentTarget.setPointerCapture === 'function') {
 					event.currentTarget.setPointerCapture(event.pointerId);
 				}
@@ -1728,7 +1890,10 @@ window.__ModuleLoader__.load({
 							step: 1,
 							value: clamp(zoomPct, 5, 800),
 							onWheel: blockWheel,
-							onChange: (event) => setView((current) => ({ ...current, zoom: clamp(asNumber(event.target.value, 100) / 100, MIN_ZOOM, MAX_ZOOM) })),
+							onChange: (event) => {
+						setTouched(true);
+						setView((current) => ({ ...current, zoom: clamp(asNumber(event.target.value, 100) / 100, MIN_ZOOM, MAX_ZOOM) }));
+					},
 						}),
 						span('nn-cropperVal', null, `${zoomPct}%`),
 					),
@@ -1743,7 +1908,10 @@ window.__ModuleLoader__.load({
 							step: 1,
 							value: clamp(rotation, -180, 180),
 							onWheel: blockWheel,
-							onChange: (event) => setView((current) => ({ ...current, angle: asNumber(event.target.value, 0) })),
+							onChange: (event) => {
+						setTouched(true);
+						setView((current) => ({ ...current, angle: asNumber(event.target.value, 0) }));
+					},
 						}),
 						span('nn-cropperVal', null, `${rotation}°`),
 					),
@@ -1753,10 +1921,26 @@ window.__ModuleLoader__.load({
 						btn('nn-btn nn-btnSmall', { onClick: () => fileRef.current?.click() }, image === null ? t('portraitPick') : t('portraitChange')),
 						btn(
 							'nn-btn nn-btnSmall',
-							{ disabled: image === null, onClick: () => setView({ x: 0, y: 0, zoom: coverView(image).zoom, angle: 0 }) },
+							{
+								disabled: image === null,
+								onClick: () => {
+									setTouched(true);
+									setView({ x: 0, y: 0, zoom: coverView(image).zoom, angle: 0 });
+								},
+							},
 							t('portraitReset'),
 						),
-						btn('nn-btn nn-btnSmall', { disabled: image === null, onClick: () => setView(containView(image)) }, t('portraitFit')),
+						btn(
+							'nn-btn nn-btnSmall',
+							{
+								disabled: image === null,
+								onClick: () => {
+									setTouched(true);
+									setView(containView(image));
+								},
+							},
+							t('portraitFit'),
+						),
 					),
 					div(
 						'nn-previewBox',
@@ -1771,6 +1955,78 @@ window.__ModuleLoader__.load({
 						style: { display: 'none' },
 						onChange: pickFile,
 					}),
+				),
+			);
+		}
+
+		/* ------------------------------------------------------------------ *
+		 * Portrait frame and its modal                                        *
+		 * ------------------------------------------------------------------ */
+		/** The portrait well: only the framed image, editing happens in the modal. */
+		function PortraitFrame(props) {
+			const t = props.t;
+			const url = asText(props.url, '');
+			const open = () => {
+				if (typeof props.onOpen === 'function') props.onOpen();
+			};
+			return div(
+				'nn-portraitFrame',
+				{
+					role: 'button',
+					tabIndex: 0,
+					title: url === '' ? t('portraitOpen') : t('portraitEdit'),
+					onClick: open,
+					onKeyDown: (event) => {
+						if (event.key !== 'Enter' && event.key !== ' ') return;
+						event.preventDefault();
+						open();
+					},
+				},
+				url === ''
+					? div('nn-portraitEmpty', null, h(Silhouette), span(null, null, t('portraitEmptyHint')))
+					: h('img', { className: 'nn-portraitImg', src: url, alt: t('portraitTitle') }),
+				div('nn-portraitBadge', null, url === '' ? t('portraitOpen') : t('portraitEdit')),
+			);
+		}
+
+		/** The crop/zoom/rotate modal: everything happens on the frame in here. */
+		function PortraitModal(props) {
+			const t = props.t;
+			const onClose = props.onClose ?? (() => {});
+			React.useEffect(() => {
+				const onKey = (event) => {
+					if (event.key === 'Escape') onClose();
+				};
+				document.addEventListener('keydown', onKey);
+				return () => document.removeEventListener('keydown', onKey);
+			}, [onClose]);
+			return div(
+				'nn-modal',
+				{
+					role: 'dialog',
+					'aria-modal': true,
+					'aria-label': t('portraitModalTitle'),
+					onClick: (event) => {
+						if (event.target === event.currentTarget) onClose();
+					},
+				},
+				div(
+					'nn-modalCard',
+					null,
+					div(
+						'nn-cardHead',
+						null,
+						h('h2', { className: 'nn-cardTitle' }, t('portraitModalTitle')),
+						span('nn-cardSub', null, t('portraitModalHint')),
+					),
+					h(PortraitCropper, {
+						key: props.cropKey ?? 0,
+						t,
+						sourceUrl: props.sourceUrl,
+						onChange: props.onChange,
+						onError: props.onError,
+					}),
+					div('nn-modalFoot', null, btn('nn-btn nn-btnPrimary', { onClick: onClose }, t('portraitDone'))),
 				),
 			);
 		}
@@ -1919,51 +2175,40 @@ window.__ModuleLoader__.load({
 			return div(
 				'nn-skillCard',
 				null,
+				// 技能名、类别、描述在同一行：一眼能扫完整个技能表。
 				div(
-					'nn-skillHead',
+					'nn-skillRow',
 					null,
-					span('nn-skillName', null, t('skillIndex', { index: index + 1 })),
-					btn(
-						'nn-btn nn-btnSmall nn-btnDanger',
-						{ disabled: props.canRemove !== true, onClick: props.onRemove },
-						t('skillRemove'),
-					),
-				),
-				div(
-					'nn-grid2',
-					null,
-					field(
-						t('skillName'),
-						input('nn-input', {
-							type: 'text',
-							value: skill.name,
-							placeholder: t('skillNamePlaceholder'),
-							onChange: (event) => patch({ name: event.target.value }),
-						}),
-						t('skillNameHint'),
-					),
-					div(
-						'nn-field',
-						{ key: 'cats' },
-						span('nn-fieldLabel', null, t('skillCats')),
-						h(CategoryPicker, {
-							t,
-							key: `cat-${index}`,
-							selected: skill.categories,
-							counts: props.counts,
-							takenBy: props.takenBy,
-							onPick: props.onCategories,
-						}),
-						span('nn-fieldHint', null, t('skillCatsHint')),
-					),
-				),
-				field(
-					t('skillDesc'),
-					textarea('nn-textarea', {
+					span('nn-skillNo', null, String(index + 1)),
+					input('nn-input nn-skillNameInput', {
+						type: 'text',
+						value: skill.name,
+						placeholder: t('skillNamePlaceholder'),
+						title: t('skillName'),
+						'aria-label': t('skillName'),
+						onChange: (event) => patch({ name: event.target.value }),
+					}),
+					h(CategoryPicker, {
+						t,
+						key: `cat-${index}`,
+						selected: skill.categories,
+						counts: props.counts,
+						takenBy: props.takenBy,
+						onPick: props.onCategories,
+					}),
+					textarea('nn-textarea nn-skillDescArea', {
 						value: skill.description,
+						rows: 2,
 						placeholder: t('skillDescPlaceholder'),
+						title: t('skillDesc'),
+						'aria-label': t('skillDesc'),
 						onChange: (event) => patch({ description: event.target.value }),
 					}),
+					btn(
+						'nn-btn nn-btnSmall nn-btnDanger',
+						{ disabled: props.canRemove !== true, title: t('skillRemove'), onClick: props.onRemove },
+						'×',
+					),
 				),
 				div(
 					'nn-actions',
@@ -2069,6 +2314,11 @@ window.__ModuleLoader__.load({
 
 			const busy = props.job !== null;
 			const autoInstallReady = props.rootReady === true;
+			// 制作中只有一个位置：已有草稿时先让它完成或删除。
+			const draftName = asText(props.draftName, '');
+			const draftBlocked = draftName !== '' && !busy;
+			/** The crop dialog; the portrait well only shows the framed result. */
+			const [cropOpen, setCropOpen] = React.useState(false);
 
 			return div(
 				'nn-formStack',
@@ -2077,135 +2327,145 @@ window.__ModuleLoader__.load({
 					'nn-card',
 					null,
 					div('nn-cardHead', null, h('h2', { className: 'nn-cardTitle' }, t('identityTitle')), span('nn-cardSub', null, t('subtitle'))),
+					// 左中右三块：立绘 / 名称·前缀·拼音·包（四行）/ 性别·势力·体力（三行）。
 					div(
-						'nn-grid4',
+						'nn-identityRow',
 						null,
-						field(
-							t('fieldName'),
-							input('nn-input', {
-								type: 'text',
-								value: form.name,
-								placeholder: t('fieldNamePlaceholder'),
-								title: t('fieldName'),
-								onChange: (event) => update({ name: event.target.value }),
-							}),
-						),
-						field(
-							t('fieldPrefix'),
-							input('nn-input', {
-								type: 'text',
-								value: form.prefix,
-								placeholder: t('fieldPrefixPlaceholder'),
-								title: t('fieldPrefixHint'),
-								onChange: (event) => update({ prefix: event.target.value }),
-							}),
-						),
-						field(
-							t('fieldPinyin'),
-							input('nn-input', {
-								type: 'text',
-								value: form.pinyin,
-								placeholder: t('fieldPinyinPlaceholder'),
-								title: t('fieldPinyinHint'),
-								onChange: (event) => update({ pinyin: event.target.value }),
-							}),
-						),
-						field(
-							t('fieldPack'),
-							div(
-								'nn-packField',
-								null,
-								h(
-									'select',
-									{
-										className: 'nn-select nn-selectWide',
-										value: packValue,
-										title: t('fieldPackHint'),
-										'aria-label': t('fieldPack'),
-										onChange: (event) => update({ packName: event.target.value }),
-									},
-									...(packList.length === 0
-										? [h('option', { key: '__none', value: '' }, t('fieldPackNone'))]
-										: packList.map((pack) =>
-												h(
-													'option',
-													{ key: pack.id, value: pack.id },
-													`${asText(pack.title, pack.id)} · ${pack.id}${Number(pack.count) > 0 ? ` · ${pack.count}` : ''}`,
-												),
-											)),
+						h(PortraitFrame, { t, url: props.portrait, onOpen: () => setCropOpen(true) }),
+						div(
+							'nn-identityCol',
+							null,
+							field(
+								t('fieldName'),
+								input('nn-input', {
+									type: 'text',
+									value: form.name,
+									placeholder: t('fieldNamePlaceholder'),
+									title: t('fieldName'),
+									onChange: (event) => update({ name: event.target.value }),
+								}),
+							),
+							field(
+								t('fieldPrefix'),
+								input('nn-input', {
+									type: 'text',
+									value: form.prefix,
+									placeholder: t('fieldPrefixPlaceholder'),
+									title: t('fieldPrefixHint'),
+									onChange: (event) => update({ prefix: event.target.value }),
+								}),
+							),
+							field(
+								t('fieldPinyin'),
+								input('nn-input', {
+									type: 'text',
+									value: form.pinyin,
+									placeholder: t('fieldPinyinPlaceholder'),
+									title: t('fieldPinyinHint'),
+									onChange: (event) => update({ pinyin: event.target.value }),
+								}),
+							),
+							field(
+								t('fieldPack'),
+								div(
+									'nn-packField',
+									null,
+									h(
+										'select',
+										{
+											className: 'nn-select nn-selectWide',
+											value: packValue,
+											title: t('fieldPackHint'),
+											'aria-label': t('fieldPack'),
+											onChange: (event) => update({ packName: event.target.value }),
+										},
+										...(packList.length === 0
+											? [h('option', { key: '__none', value: '' }, t('fieldPackNone'))]
+											: packList.map((pack) =>
+													h(
+														'option',
+														{ key: pack.id, value: pack.id },
+														`${asText(pack.title, pack.id)} · ${pack.id}${Number(pack.count) > 0 ? ` · ${pack.count}` : ''}` ,
+													),
+												)),
+									),
 								),
 							),
 						),
-					),
-					div(
-						'nn-grid2',
-						null,
 						div(
-							'nn-field',
-							{ key: 'sex' },
-							span('nn-fieldLabel', null, t('fieldSex')),
-							h(ChipRow, { items: sexItems, value: form.sex, onPick: (id) => update({ sex: id }) }),
-							form.sex === 'custom'
-								? input('nn-input nn-inputInline', {
-										type: 'text',
-										value: form.sexCustom,
-										'aria-label': t('fieldCustomSex'),
-										placeholder: t('fieldCustomPlaceholder'),
-										onChange: (event) => update({ sexCustom: event.target.value }),
-									})
-								: null,
-						),
-						div(
-							'nn-field',
-							{ key: 'group' },
-							span('nn-fieldLabel', null, t('fieldGroup')),
-							h(ChipRow, { items: groupItems, value: form.group, onPick: (id) => update({ group: id }) }),
-							form.group === 'custom'
-								? input('nn-input nn-inputInline', {
-										type: 'text',
-										value: form.groupCustom,
-										'aria-label': t('fieldCustomGroup'),
-										placeholder: t('fieldCustomPlaceholder'),
-										onChange: (event) => update({ groupCustom: event.target.value }),
-									})
-								: null,
-						),
-					),
-					div(
-						'nn-grid3',
-						null,
-						field(
-							t('fieldHp'),
-							input('nn-input nn-inputNum', {
-								type: 'number',
-								min: 1,
-								max: 10,
-								step: 1,
-								value: form.hp,
-								onChange: (event) => update({ hp: event.target.value }),
-							}),
-						),
-						field(
-							t('fieldMaxHp'),
-							input('nn-input nn-inputNum', {
-								type: 'number',
-								min: 1,
-								max: 10,
-								step: 1,
-								value: form.maxHp,
-								onChange: (event) => update({ maxHp: event.target.value }),
-							}),
-						),
-						field(
-							t('fieldHujia'),
-							input('nn-input nn-inputNum', {
-								type: 'number',
-								min: 0,
-								max: 10,
-								step: 1,
-								value: form.hujia,
-								onChange: (event) => update({ hujia: event.target.value }),
-							}),
+							'nn-identityCol',
+							null,
+							div(
+								'nn-field',
+								{ key: 'sex' },
+								span('nn-fieldLabel', null, t('fieldSex')),
+								h(ChipRow, { items: sexItems, value: form.sex, onPick: (id) => update({ sex: id }) }),
+								form.sex === 'custom'
+									? input('nn-input nn-inputInline', {
+											type: 'text',
+											value: form.sexCustom,
+											'aria-label': t('fieldCustomSex'),
+											placeholder: t('fieldCustomPlaceholder'),
+											onChange: (event) => update({ sexCustom: event.target.value }),
+										})
+									: null,
+							),
+							div(
+								'nn-field',
+								{ key: 'group' },
+								span('nn-fieldLabel', null, t('fieldGroup')),
+								h(ChipRow, { items: groupItems, value: form.group, onPick: (id) => update({ group: id }) }),
+								form.group === 'custom'
+									? input('nn-input nn-inputInline', {
+											type: 'text',
+											value: form.groupCustom,
+											'aria-label': t('fieldCustomGroup'),
+											placeholder: t('fieldCustomPlaceholder'),
+											onChange: (event) => update({ groupCustom: event.target.value }),
+										})
+									: null,
+							),
+							div(
+								'nn-field',
+								{ key: 'hp' },
+								div(
+									'nn-hpRow',
+									null,
+									field(
+										t('fieldHp'),
+										input('nn-input nn-inputNum', {
+											type: 'number',
+											min: 1,
+											max: 10,
+											step: 1,
+											value: form.hp,
+											onChange: (event) => update({ hp: event.target.value }),
+										}),
+									),
+									field(
+										t('fieldMaxHp'),
+										input('nn-input nn-inputNum', {
+											type: 'number',
+											min: 1,
+											max: 10,
+											step: 1,
+											value: form.maxHp,
+											onChange: (event) => update({ maxHp: event.target.value }),
+										}),
+									),
+									field(
+										t('fieldHujia'),
+										input('nn-input nn-inputNum', {
+											type: 'number',
+											min: 0,
+											max: 10,
+											step: 1,
+											value: form.hujia,
+											onChange: (event) => update({ hujia: event.target.value }),
+										}),
+									),
+								),
+							),
 						),
 					),
 				),
@@ -2218,6 +2478,16 @@ window.__ModuleLoader__.load({
 						h('h2', { className: 'nn-cardTitle' }, t('skillTitle')),
 						span('nn-cardSub', null, t('skillDescHint')),
 						btn('nn-btn nn-btnSmall', { disabled: form.skills.length >= MAX_SKILLS, onClick: addSkill }, t('skillAdd')),
+					),
+					// 列名一次写清：序号 / 技能名 / 类别 / 描述。
+					div(
+						'nn-skillRow nn-skillRowHead',
+						null,
+						span('nn-skillNo', null, t('skillNo')),
+						span('nn-skillHeadCell', null, t('skillName')),
+						span('nn-skillHeadCell', null, t('skillCats')),
+						span('nn-skillHeadCell', null, t('skillDesc')),
+						span('nn-skillHeadCell', null, ''),
 					),
 					...form.skills.map((skill, index) =>
 						h(SkillCard, {
@@ -2237,23 +2507,17 @@ window.__ModuleLoader__.load({
 						}),
 					),
 				),
-				div(
-					'nn-card',
-					null,
-					div(
-						'nn-cardHead',
-						null,
-						h('h2', { className: 'nn-cardTitle' }, t('portraitTitle')),
-						props.portrait === '' ? null : span('nn-tag', { 'data-tone': 'ok' }, t('portraitReady')),
-					),
-					h(PortraitCropper, {
-						key: props.cropKey ?? 0,
-						t,
-						sourceUrl: props.sourceUrl,
-						onChange: props.onPortrait,
-						onError: props.onNoticeError,
-					}),
-				),
+				// 立绘的调整只在弹窗里做；表单里那块只显示取好的那一帧。
+				cropOpen
+					? h(PortraitModal, {
+							t,
+							cropKey: props.cropKey ?? 0,
+							sourceUrl: props.sourceUrl,
+							onChange: props.onPortrait,
+							onError: props.onNoticeError,
+							onClose: () => setCropOpen(false),
+						})
+					: null,
 				busy
 					? h(JobCard, {
 							key: 'job',
@@ -2269,23 +2533,30 @@ window.__ModuleLoader__.load({
 				div(
 					'nn-formActions',
 					null,
-					btn('nn-btn nn-btnPrimary nn-btnBig', { disabled: busy, onClick: props.onGenerate }, t('generate')),
 					btn(
-						'nn-btn nn-btnToggle',
-						{
-							role: 'switch',
-							'aria-checked': form.autoInstall === true,
-							'aria-label': t('autoInstall'),
+						'nn-btn nn-btnPrimary nn-btnBig',
+						{ disabled: busy || draftBlocked, onClick: props.onGenerate, title: draftBlocked ? t('generateDraftBusy', { name: props.draftName }) : undefined },
+						t('generate'),
+					),
+					// 勾选式：装进游戏是一个开关，不是主按钮的样式。
+					h(
+						'label',
+						{ className: 'nn-check', 'data-disabled': autoInstallReady ? 'false' : 'true', title: autoInstallReady ? t('autoInstallHint') : t('autoInstallNeedRoot') },
+						h('input', {
+							className: 'nn-checkBox',
+							type: 'checkbox',
+							checked: form.autoInstall === true,
 							disabled: !autoInstallReady,
-							title: autoInstallReady ? t('autoInstallHint') : t('autoInstallNeedRoot'),
-							onClick: () => {
+							'aria-label': t('autoInstall'),
+							onChange: () => {
 								if (!autoInstallReady) return;
 								update({ autoInstall: form.autoInstall !== true });
 							},
-						},
-						t('autoInstall'),
+						}),
+						span(null, null, t('autoInstall')),
 					),
 					autoInstallReady ? null : span('nn-fieldHint', null, t('autoInstallNeedRoot')),
+					draftBlocked ? span('nn-fieldHint', null, t('generateDraftBusy', { name: props.draftName })) : null,
 					props.ctxSize === null || props.ctxSize === undefined
 						? null
 						: span(
@@ -2367,19 +2638,20 @@ window.__ModuleLoader__.load({
 				div(
 					'nn-optActions',
 					null,
-					btn(
-						'nn-switchBtn',
-						{
-							role: 'switch',
-							'aria-checked': autoInstall === true,
-							'aria-label': t('optAutoInstall'),
+					h(
+						'label',
+						{ className: 'nn-check', 'data-disabled': installReady ? 'false' : 'true' },
+						h('input', {
+							className: 'nn-checkBox',
+							type: 'checkbox',
+							checked: autoInstall === true,
 							disabled: !installReady,
-							onClick: () => {
+							'aria-label': t('optAutoInstall'),
+							onChange: () => {
 								if (!installReady) return;
 								setAutoInstall(autoInstall !== true);
 							},
-						},
-						span('nn-switchTrack', null, span('nn-switchKnob')),
+						}),
 						span(null, null, t('optAutoInstall')),
 					),
 					span('nn-fieldHint', null, installReady ? t('autoInstallHint') : t('autoInstallNeedRoot')),
@@ -2387,19 +2659,20 @@ window.__ModuleLoader__.load({
 				div(
 					'nn-optActions',
 					null,
-					btn(
-						'nn-switchBtn',
-						{
-							role: 'switch',
-							'aria-checked': overwrite === true,
-							'aria-label': t('optOverwrite'),
+					h(
+						'label',
+						{ className: 'nn-check', 'data-disabled': installReady ? 'false' : 'true' },
+						h('input', {
+							className: 'nn-checkBox',
+							type: 'checkbox',
+							checked: overwrite === true,
 							disabled: !installReady,
-							onClick: () => {
+							'aria-label': t('optOverwrite'),
+							onChange: () => {
 								if (!installReady) return;
 								setOverwrite(overwrite !== true);
 							},
-						},
-						span('nn-switchTrack', null, span('nn-switchKnob')),
+						}),
 						span(null, null, t('optOverwrite')),
 					),
 					span('nn-fieldHint', null, installReady ? t('optOverwriteHint') : t('autoInstallNeedRoot')),
@@ -2456,6 +2729,9 @@ window.__ModuleLoader__.load({
 			const record = asMap(props.record);
 			const [broken, setBroken] = React.useState(false);
 			const [confirming, setConfirming] = React.useState(false);
+			// 收藏里的删除要按住 3 秒才生效：误点不会直接删掉一份收藏。
+			const [countdown, setCountdown] = React.useState(0);
+			const deleteGuard = props.deleteGuard === true ? 3 : 0;
 			const [optimizing, setOptimizing] = React.useState(false);
 			const id = asText(record.id, '');
 			const name = asText(record.name, t('commonUnknown'));
@@ -2467,6 +2743,18 @@ window.__ModuleLoader__.load({
 			const optimizable = canOptimize(record);
 			const modelReady = props.modelReady === true;
 			const iteration = recordIteration(record);
+
+			React.useEffect(() => {
+				if (!confirming || deleteGuard === 0) {
+					setCountdown(0);
+					return undefined;
+				}
+				setCountdown(deleteGuard);
+				const timer = setInterval(() => {
+					setCountdown((current) => (current <= 1 ? 0 : current - 1));
+				}, 1000);
+				return () => clearInterval(timer);
+			}, [confirming, deleteGuard]);
 
 			return div(
 				'nn-record',
@@ -2513,16 +2801,17 @@ window.__ModuleLoader__.load({
 					? div(
 							'nn-confirm',
 							null,
-							span('nn-noteText', null, t('recDeleteConfirm', { name })),
+							span('nn-confirmText', null, t('recDeleteConfirm', { name })),
 							btn(
 								'nn-btn nn-btnSmall nn-btnDanger',
 								{
+									disabled: countdown > 0,
 									onClick: () => {
 										setConfirming(false);
 										props.onDelete(id);
 									},
 								},
-								t('recConfirmYes'),
+								countdown > 0 ? t('recDeleteWait', { sec: countdown }) : t('recConfirmYes'),
 							),
 							btn('nn-btn nn-btnSmall', { onClick: () => setConfirming(false) }, t('recConfirmNo')),
 						)
@@ -2554,12 +2843,15 @@ window.__ModuleLoader__.load({
 					? div('nn-empty', null, emptyText)
 					: div(
 							'nn-records',
-							null,
+							{ 'data-kind': asText(props.kind, '') },
 							...records.map((record, index) =>
 								h(RecordCard, {
 									key: asText(record?.id, `record-${index}`),
 									t,
 									record,
+									// 收藏是固定尺寸的宫格，删除还要 3 秒确认。
+									kind: asText(props.kind, ''),
+									deleteGuard: props.kind === 'favorite',
 									modelReady: props.modelReady === true,
 									rootReady: props.rootReady === true,
 									busy: props.busy === true,
@@ -3002,8 +3294,6 @@ window.__ModuleLoader__.load({
 			const [data, setData] = React.useState(null);
 			const [notice, setNotice] = React.useState(null);
 			const [tab, setTab] = React.useState('make');
-			/** Which half of the library tab is on screen: reference or pitfalls. */
-			const [libPane, setLibPane] = React.useState('reference');
 			const [refCategory, setRefCategory] = React.useState('');
 			const [refExamples, setRefExamples] = React.useState([]);
 			const [refLoading, setRefLoading] = React.useState(false);
@@ -3250,7 +3540,16 @@ window.__ModuleLoader__.load({
 						pollFailRef.current = 0;
 						if (asText(full.status, 'running') === 'running') {
 							setJob((current) =>
-								current === null ? current : { ...current, status: 'running', stage: asText(full.stage, current.stage) },
+								current === null
+									? current
+									: {
+											...current,
+											status: 'running',
+											stage: asText(full.stage, current.stage),
+											// 思考过程随每一轮轮询增长，制作中页直接显示它。
+											thinking: asText(full.thinking, asText(current.thinking, '')),
+											thinkingChars: asNumber(full.thinkingChars, 0),
+										},
 							);
 							return;
 						}
@@ -3382,11 +3681,11 @@ window.__ModuleLoader__.load({
 				return () => clearInterval(timer);
 			}, [job]);
 
-			// The pitfall directory carries the category summaries, so it is fetched
-			// the first time that half of the library tab is opened.
+			// The library tab shows both halves at once, so the pitfall directory is
+			// fetched as soon as that tab opens, not when a sub-tab is picked.
 			React.useEffect(() => {
-				if (tab === 'libs' && libPane === 'pitfalls') void loadPitfalls();
-			}, [tab, libPane, loadPitfalls]);
+				if (tab === 'libs') void loadPitfalls();
+			}, [tab, loadPitfalls]);
 
 			// Leaving the page stops watching; it never aborts the generation job.
 			React.useEffect(
@@ -3428,6 +3727,21 @@ window.__ModuleLoader__.load({
 			const rootPath = asText(data?.nonameRoot, '');
 			const rootReady = data?.nonameFound === true;
 			const usageParts = usageSummary(data?.usage);
+
+			// 库页左右并排：两边都先打开第一个分类，页面上不会有半块空白。
+			React.useEffect(() => {
+				if (tab !== 'libs') return undefined;
+				const first = asText(asMap(categoriesInfo[0]).id, '');
+				if (refCategory !== '' || first === '') return undefined;
+				void openRefCategory(first);
+			}, [tab, categoriesInfo, refCategory]);
+			React.useEffect(() => {
+				if (tab !== 'libs') return undefined;
+				if (pitCategories === null || pitCategories.length === 0) return undefined;
+				const first = asText(asMap(pitCategories[0]).id, '');
+				if (pitCategory !== '' || first === '') return undefined;
+				void openPitCategory(first);
+			}, [tab, pitCategories, pitCategory]);
 
 			// Context size: the Host rebuilds the exact prompt the next run would
 			// send, so the number the panel shows is the real one. Debounced,
@@ -3622,7 +3936,9 @@ window.__ModuleLoader__.load({
 							autoInstall: opts.autoInstall === true,
 							overwrite: opts.overwrite === true,
 							compress: opts.compress === true,
-							packId: defaultPack,
+							// The record's own pack wins: sending the picker default
+							// installed every optimized general into DIY.
+							packId: asText(asMap(source).packId, '') || defaultPack,
 						},
 						timeout: 30000,
 					});
@@ -3920,13 +4236,15 @@ window.__ModuleLoader__.load({
 						},
 					},
 					span(null, null, label),
-					span('nn-tabCount', null, String(count)),
+					Number.isFinite(count) ? span('nn-tabCount', null, String(count)) : null,
 				);
 
 			const tabs = div(
 				'nn-tabs',
 				{ role: 'tablist' },
-				tabButton('make', say('tabMake'), Number.isInteger(counts.working) ? counts.working : working.length),
+				// 制作中单独一项，夹在「制作」和「历史记录」之间。
+				tabButton('make', say('tabMake')),
+				tabButton('working', say('tabWorking'), Number.isInteger(counts.working) ? counts.working : working.length),
 				tabButton('history', say('tabHistory'), Number.isInteger(counts.history) ? counts.history : history.length),
 				tabButton('favorite', say('tabFavorite'), Number.isInteger(counts.favorites) ? counts.favorites : favorites.length),
 				tabButton('libs', say('tabLibrary'), pitfallTotal),
@@ -3940,19 +4258,15 @@ window.__ModuleLoader__.load({
 				onOptimize: (id, options) => void startOptimize(id, options),
 			};
 
-			const workingNode = div(
-				'nn-section',
-				null,
-				div('nn-sectionHead', null, h('h2', { className: 'nn-cardTitle' }, say('workingTitle', { count: working.length }))),
-				h(RecordList, {
-					t: say,
-					kind: 'working',
-					bare: true,
-					records: working,
-					empty: say('emptyWorking'),
-					...recordHandlers,
-				}),
-			);
+			// 制作中页本身就是这一页，不再套一层「制作中（n）」标题。
+			const workingNode = h(RecordList, {
+				t: say,
+				kind: 'working',
+				bare: true,
+				records: working,
+				empty: say('emptyWorking'),
+				...recordHandlers,
+			});
 
 			/**
 			 * One progress strip for every context. The form already owns its card
@@ -4094,13 +4408,8 @@ window.__ModuleLoader__.load({
 				'nn-block',
 				null,
 				jobStrip,
-				div(
-					'nn-libHead',
-					null,
-					btn('nn-chip', { 'aria-pressed': libPane === 'reference', onClick: () => setLibPane('reference') }, say('libPane')),
-					btn('nn-chip', { 'aria-pressed': libPane === 'pitfalls', onClick: () => void loadPitfalls() }, say('pitPane')),
-				),
-				div('nn-libWrap', null, libPane === 'reference' ? refPane : pitPane),
+				// 一个页面显示完：左边参考库，右边易错库。
+				div('nn-libWrap', null, refPane, pitPane),
 			);
 			if (result !== null) {
 				body = div(
@@ -4126,6 +4435,23 @@ window.__ModuleLoader__.load({
 				);
 			} else if (tab === 'libs') {
 				body = libraryBody;
+			} else if (tab === 'working') {
+				// 制作中：正在跑的思考过程 + 还没完成的武将。
+				body = div(
+					'nn-block',
+					null,
+					jobStrip,
+					// 有任务在跑、或有还没完成的武将时，才显示思考过程。
+					job !== null || working.length > 0
+						? h(ThinkingView, {
+								t: say,
+								job,
+								working,
+								signal: signal(),
+							})
+						: null,
+					workingNode,
+				);
 			} else if (tab === 'history' || tab === 'favorite') {
 				body = div(
 					'nn-block',
@@ -4145,7 +4471,6 @@ window.__ModuleLoader__.load({
 				body = div(
 					'nn-content',
 					null,
-					workingNode,
 					h(FormView, {
 						t: say,
 						form,
@@ -4154,6 +4479,7 @@ window.__ModuleLoader__.load({
 						job,
 						elapsed,
 						rootReady,
+						draftName: asText(asMap(working[0]).name, ''),
 						packs,
 						portrait,
 						sourceUrl: portraitSource,
