@@ -858,8 +858,8 @@ window.__ModuleLoader__.load({
 .nn-matchDesc{margin:2px 0 0;font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .nn-matchCode{margin:4px 0 0}
 .nn-records{display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:8px}
-/* 收藏页：固定大小的宫格，卡片不随文字或确认条伸缩 */
-.nn-records[data-kind=favorite]{grid-template-columns:repeat(auto-fill,200px);justify-content:start}
+/* 收藏页：固定大小宫格，每行三个 */
+.nn-records[data-kind=favorite]{grid-template-columns:repeat(3,minmax(0,1fr));justify-content:stretch}
 .nn-records[data-kind=favorite] .nn-record{height:272px;box-sizing:border-box;overflow:hidden}
 .nn-records[data-kind=favorite] .nn-recordName,.nn-records[data-kind=favorite] .nn-recordMeta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
 .nn-records[data-kind=favorite] .nn-recordActions{margin-top:auto}
@@ -880,6 +880,8 @@ window.__ModuleLoader__.load({
 .nn-checkBox{width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary);cursor:pointer}
 .nn-check[data-disabled=true]{opacity:.45;cursor:not-allowed}
 .nn-check[data-disabled=true] .nn-checkBox{cursor:not-allowed}
+/* 只有勾了「自动安装到游戏」才可用的包选择器 */
+.nn-packPick{flex:none;box-sizing:border-box;width:auto;min-width:150px;max-width:220px;height:30px;font-size:12.5px}
 .nn-resultBar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-bottom:8px}
 .nn-resultName{font-size:15px;font-weight:600;line-height:23px;overflow-wrap:anywhere}
 .nn-analysis{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:.5px solid var(--dsw-alias-border-l1);border-radius:10px;margin-bottom:8px}
@@ -924,22 +926,26 @@ window.__ModuleLoader__.load({
 .nn-catWrap{max-width:min(50%,240px)}
 }
 /* 立绘与武将信息并列：左边只有立绘框，点开才进弹窗调整 */
-.nn-identityRow{display:grid;grid-template-columns:132px minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:start}
-.nn-identityCol{display:flex;flex-direction:column;gap:6px;min-width:0}
+.nn-identityRow{display:grid;grid-template-columns:132px minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+.nn-identityCol{display:flex;flex-direction:column;gap:8px;min-width:0}
 .nn-identityCol .nn-field{margin-top:0}
-.nn-hpRow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.nn-identityCol .nn-fieldLabel{font-size:13.5px;line-height:18px}
+.nn-identityCol .nn-fieldHint{font-size:12px;line-height:16px}
+.nn-identityCol .nn-input,.nn-identityCol .nn-select{font-size:14px;height:32px;max-width:100%}
+.nn-identityCol .nn-chip{font-size:12.5px;line-height:22px}
+.nn-hpRow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .nn-portraitFrame{position:relative;width:132px;height:176px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;overflow:hidden;border:.5px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-2);cursor:pointer}
 .nn-portraitFrame:hover{border-color:var(--dsw-alias-brand-primary)}
 .nn-portraitFrame:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 .nn-portraitImg{display:block;width:100%;height:100%;object-fit:cover}
 .nn-portraitEmpty{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary)}
 .nn-portraitBadge{position:absolute;left:0;right:0;bottom:0;padding:3px 4px;font-size:11px;line-height:14px;text-align:center;color:var(--dsw-alias-label-secondary);background:color-mix(in oklab,var(--dsw-alias-bg-base) 82%,transparent)}
-/* 技能一行：序号 · 技能名 · 类别 · 描述 · 删除 */
-.nn-skillRow{display:grid;grid-template-columns:18px minmax(96px,132px) minmax(110px,160px) minmax(0,1fr) auto;gap:6px;align-items:start}
+/* 技能一行：序号 · 技能名 · 类别 · 描述（比原来短三分之一）· 删除 */
+.nn-skillRow{display:grid;grid-template-columns:18px 150px 150px minmax(0,calc((100% - 350px) * 0.66)) auto;gap:6px;align-items:start}
 .nn-skillRowHead{margin:2px 0 -2px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary)}
 .nn-skillRowHead .nn-skillHeadCell{padding:0 2px}
 .nn-skillNo{font-size:12px;line-height:30px;text-align:center;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
-.nn-skillNameInput{min-width:0}
+.nn-skillNameInput{min-width:0;max-width:100%}
 .nn-skillDescArea{min-height:54px;resize:vertical}
 .nn-skillRow .nn-catWrap{max-width:100%}
 /* AI 思考过程：像对话里的思考块，可展开、自动跟到底 */
@@ -2147,30 +2153,7 @@ window.__ModuleLoader__.load({
 			const t = props.t;
 			const skill = props.skill;
 			const index = props.index;
-			const [matching, setMatching] = React.useState(false);
-			const [matches, setMatches] = React.useState(null);
-			const [openCode, setOpenCode] = React.useState(-1);
-			const [matchError, setMatchError] = React.useState('');
-
 			const patch = (next) => props.onPatch({ ...skill, ...next });
-
-			const runMatch = async () => {
-				if (matching) return;
-				setMatching(true);
-				setMatchError('');
-				try {
-					const payload = await api('/match', {
-						body: { description: skill.description, categories: asList(skill.categories), limit: 5 },
-						timeout: 60000,
-						signal: props.signal,
-					});
-					setMatches(asList(payload.matches));
-				} catch (error) {
-					setMatchError(readError(error));
-				} finally {
-					setMatching(false);
-				}
-			};
 
 			return div(
 				'nn-skillCard',
@@ -2210,49 +2193,6 @@ window.__ModuleLoader__.load({
 						'×',
 					),
 				),
-				div(
-					'nn-actions',
-					null,
-					btn('nn-btn nn-btnSmall', { disabled: matching, onClick: runMatch }, matching ? t('skillMatching') : t('skillMatch')),
-					matches === null ? null : span('nn-hint', null, t('skillMatchHint', { count: matches.length })),
-				),
-				matchError === '' ? null : div('nn-note', { 'data-tone': 'error' }, span('nn-noteText', null, matchError)),
-				matches === null
-					? null
-					: matches.length === 0
-						? div('nn-note', { 'data-tone': 'warn', style: { marginTop: 6 } }, span('nn-noteText', null, t('skillMatchEmpty')))
-						: div(
-								'nn-matches',
-								null,
-								...matches.map((match, at) =>
-									div(
-										'nn-match',
-										{ key: `${asText(match.id, 'match')}-${at}` },
-										div(
-											'nn-matchHead',
-											null,
-											span('nn-matchName', null, asText(match.name, asText(match.id, t('commonUnknown')))),
-											span('nn-matchMeta', null, t('skillPack', { pack: asText(match.pack, t('commonUnknown')) })),
-											span('nn-matchMeta', null, t('skillScore', { pct: Math.round(asNumber(match.score, 0) * 100) })),
-										),
-										asText(match.description, '') === ''
-											? null
-											: h('p', { className: 'nn-matchDesc' }, match.description),
-										typeof match.code === 'string' && match.code !== ''
-											? div(
-													'nn-matchCode',
-													null,
-													btn(
-														'nn-btn nn-btnSmall',
-														{ onClick: () => setOpenCode((current) => (current === at ? -1 : at)) },
-														openCode === at ? t('skillCodeHide') : t('skillCodeShow'),
-													),
-													openCode === at ? h('pre', { className: 'nn-code', style: { minHeight: 0, maxHeight: 220, marginTop: 4 } }, match.code) : null,
-												)
-											: null,
-									),
-								),
-							),
 			);
 		}
 
@@ -2326,8 +2266,8 @@ window.__ModuleLoader__.load({
 				div(
 					'nn-card',
 					null,
-					div('nn-cardHead', null, h('h2', { className: 'nn-cardTitle' }, t('identityTitle')), span('nn-cardSub', null, t('subtitle'))),
-					// 左中右三块：立绘 / 名称·前缀·拼音·包（四行）/ 性别·势力·体力（三行）。
+					div('nn-cardHead', null, h('h2', { className: 'nn-cardTitle' }, t('identityTitle'))),
+					// 左中右三块：立绘 / 名称·前缀·拼音 / 性别·势力·体力。
 					div(
 						'nn-identityRow',
 						null,
@@ -2364,32 +2304,6 @@ window.__ModuleLoader__.load({
 									title: t('fieldPinyinHint'),
 									onChange: (event) => update({ pinyin: event.target.value }),
 								}),
-							),
-							field(
-								t('fieldPack'),
-								div(
-									'nn-packField',
-									null,
-									h(
-										'select',
-										{
-											className: 'nn-select nn-selectWide',
-											value: packValue,
-											title: t('fieldPackHint'),
-											'aria-label': t('fieldPack'),
-											onChange: (event) => update({ packName: event.target.value }),
-										},
-										...(packList.length === 0
-											? [h('option', { key: '__none', value: '' }, t('fieldPackNone'))]
-											: packList.map((pack) =>
-													h(
-														'option',
-														{ key: pack.id, value: pack.id },
-														`${asText(pack.title, pack.id)} · ${pack.id}${Number(pack.count) > 0 ? ` · ${pack.count}` : ''}` ,
-													),
-												)),
-									),
-								),
 							),
 						),
 						div(
@@ -2476,7 +2390,6 @@ window.__ModuleLoader__.load({
 						'nn-cardHead',
 						null,
 						h('h2', { className: 'nn-cardTitle' }, t('skillTitle')),
-						span('nn-cardSub', null, t('skillDescHint')),
 						btn('nn-btn nn-btnSmall', { disabled: form.skills.length >= MAX_SKILLS, onClick: addSkill }, t('skillAdd')),
 					),
 					// 列名一次写清：序号 / 技能名 / 类别 / 描述。
@@ -2554,6 +2467,27 @@ window.__ModuleLoader__.load({
 							},
 						}),
 						span(null, null, t('autoInstall')),
+					),
+					// 勾了「自动安装到游戏」才需要选装进哪个包，所以紧挨着勾选框。
+					h(
+						'select',
+						{
+							className: 'nn-select nn-packPick',
+							value: packValue,
+							disabled: form.autoInstall !== true || packList.length === 0,
+							title: t('fieldPackHint'),
+							'aria-label': t('fieldPack'),
+							onChange: (event) => update({ packName: event.target.value }),
+						},
+						...(packList.length === 0
+							? [h('option', { key: '__none', value: '' }, t('fieldPackNone'))]
+							: packList.map((pack) =>
+									h(
+										'option',
+										{ key: pack.id, value: pack.id },
+										`${asText(pack.title, pack.id)} · ${pack.id}${Number(pack.count) > 0 ? ` · ${pack.count}` : ''}`,
+									),
+								)),
 					),
 					autoInstallReady ? null : span('nn-fieldHint', null, t('autoInstallNeedRoot')),
 					draftBlocked ? span('nn-fieldHint', null, t('generateDraftBusy', { name: props.draftName })) : null,
