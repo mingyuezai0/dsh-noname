@@ -1,6 +1,6 @@
 {
   "name": "dsh-noname",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "Noname (无名杀) custom-general forge for DeepSeek Harness: a reference library distilled from thousands of engine skills, AI-assisted skill code, portrait cropping, background jobs, drafts, history, favorites and versioned optimization.",
   "author": {
@@ -28,6 +28,8 @@
     "cordis.patch.yml",
     "library/reference.json",
     "library/summary.md",
+    "library/pitfalls.json",
+    "scripts/build-pitfalls.mjs",
     "scripts/selftest.mjs",
     "scripts/router-test.mjs",
     "scripts/packkeys-check.mjs",

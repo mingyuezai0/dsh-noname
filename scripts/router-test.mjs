@@ -230,6 +230,21 @@ try {
 	const libraryMissing = await call('library?category=nope');
 	check('未知分类不报错', libraryMissing.status === 200 && (libraryMissing.json?.examples ?? []).length === 0);
 
+	console.log('6.5) 易错库');
+	const pitfallDir = await call('pitfalls');
+	check('易错库目录可取', pitfallDir.status === 200 && (pitfallDir.json?.categories ?? []).length >= 8, JSON.stringify(pitfallDir.json).slice(0, 160));
+	check('易错库有总量', Number(pitfallDir.json?.total) >= 40, String(pitfallDir.json?.total));
+	const pitfallCat = await call('pitfalls?category=event');
+	check('按分类取条目', pitfallCat.status === 200 && (pitfallCat.json?.entries ?? []).length > 0, JSON.stringify(pitfallCat.json).slice(0, 160));
+	const firstEntry = (pitfallCat.json?.entries ?? [])[0];
+	check('条目带症状与正误写法', typeof firstEntry?.symptom === 'string' && typeof firstEntry?.right === 'string');
+	const pitfallOne = await call(`pitfalls?id=${encodeURIComponent(firstEntry?.id ?? 'nope')}`);
+	check('按 id 取单条', pitfallOne.status === 200 && pitfallOne.json?.entry?.id === firstEntry?.id);
+	const pitfallMatch = await call('pitfalls/match', { method: 'POST', body: { description: '锦囊进入弃牌堆时获得一个标记' } });
+	check('易错库检索返回', pitfallMatch.status === 200 && (pitfallMatch.json?.matches ?? []).length > 0, JSON.stringify(pitfallMatch.json).slice(0, 160));
+	const codeMatch = await call('pitfalls/match', { method: 'POST', body: { code: 'trigger.nullifiedTargets.add(player);' } });
+	check('按代码体检命中 nullifiedTargets', (codeMatch.json?.matches ?? []).some((entry) => entry.id === 'api-nullified-targets'));
+
 	console.log('7) 状态流转与 30 条上限');
 	const toHistory = await call('record/status', { method: 'POST', body: { id: recordId, status: 'history' } });
 	check('移入历史记录', toHistory.status === 200 && toHistory.json?.record?.status === 'history');

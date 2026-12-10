@@ -1,5 +1,32 @@
 # 更新日志
 
+## v1.4.0
+
+### 新增「易错库」，与参考库并列
+
+把这一路真实踩过的坑（报错信息、根因、错误写法、正确写法、自检正则）整理成结构化数据 `library/pitfalls.json`：**10 类 / 51 条**。
+
+| 分类 | 条数 | 典型事故 |
+| --- | --- | --- |
+| 事件与触发时机 | 9 | `cardsDiscardAfter` 触发时 `event.name` 是 `cardsDiscard`；`getGlobalHistory("cardsDiscard")` 键不存在；`useCardToPlayer` 没有 `event.target`；`damageBegin4` 才是减伤时机 |
+| 标记与显示 | 7 | 标记必须由带 `marktext` 的技能持有；标记牌的字来自 `<id>_bg`；`mark: true` 才常显；数量要自己封顶；`addMark(..., false)` 会吞日志 |
+| 角色技能表与派生 | 5 | 派生技写进 `character.skills` → 开局自带（狂澜那次真因）；觉醒后 filter 必须失效；`characterSort` 不登记就看不到 |
+| 计数与状态 | 6 | 按弃牌堆总量计数必须记基线；逐张去重打在牌上；重算式幂等；觉醒只执行一次 |
+| 引擎 API 与字段 | 6 | 没有 `nullifiedTargets`；`cardimage` 必须是卡牌键；`index.js` 键名 `pinyin` 会崩 `loadCharacter` |
+| 安装与文件拼接 | 6 | 补逗号、translate 一行一条、覆盖按 id 删旧、改源码要重建 `dist`、浏览器强刷、`sort.js` 登记 |
+| 提示词与模型输出 | 4 | 范例不能照抄、输出截断、部分文件沿用上一版、JSON 裸换行 |
+| 动画与展示 | 2 | `skillAnimation` 每次触发都播动画；`nopop` 与 `charlotte` |
+| 卡牌与静态数据 | 2 | 图片键与卡牌键分离；`_info` / `_bg` 成对 |
+| 验证与定位方法 | 4 | 桩对象跑技能、先日志后改码、核对服务器实际文件、先定位假条件 |
+
+接入三处：
+
+- **生成与优化提示词**自动附带「易错清单」：按技能描述与现有代码检索，不压缩时 6 条、压缩时 3 条；命中记入 `analysis.pitfalls`；
+- **面板**新增「库」页，参考库与易错库左右并列：参考库点分类看范例，易错库点分类看条目，条目可展开症状 / 根因 / 正误写法 / 自检正则；
+- **agent 工具** `noname_forge_pitfalls`：列分类、取条目、按描述或代码检索（代码命中条目自带正则，说明很可能踩了该坑）。
+
+配套：`scripts/build-pitfalls.mjs` 生成并校验（重复 id / 分类不存在 / 正则编译失败直接失败）；`selftest` 断言 ≥40 条、≥8 类、分类计数一致、关键条目可检索；`router-test` 覆盖 `/pitfalls`、`/pitfalls?category=`、`/pitfalls?id=`、`/pitfalls/match`。
+
 ## v1.3.0
 
 ### 狂澜的「锦囊牌无效」只针对其他人

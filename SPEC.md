@@ -27,6 +27,7 @@ dsh-noname/
   index.js               # Host 半（route + 生成 + 记录 + agent 工具）
   client.js              # Client 半（侧栏入口 + 主面板）
   library/reference.json # 参考库（随包分发）
+library/pitfalls.json  # 易错库（与参考库并列分发）
   library/summary.md     # 参考库的人读摘要
   scripts/selftest.mjs   # Host 半纯函数自测
   scripts/router-test.mjs # 整条路由自测
@@ -133,6 +134,36 @@ dsh-noname/
 - `matrix` 是「时机 × 效果」的写法索引，用于生成前查「这个时机通常怎么写」。
 - `codes` 让 Host 在源码目录不可用时也能返回真实代码。
 
+## 2.5 易错库 `library/pitfalls.json`
+
+与参考库并列的第二份数据：参考库教「怎么写」，易错库教「别怎么写」。内容全部来自真实事故（报错信息、根因、修法），
+由 `scripts/build-pitfalls.mjs` 生成并在构建时校验（重复 id、分类不存在、正则编译失败都会让构建失败）。
+
+```jsonc
+{
+  "version": 1,
+  "generatedAt": "ISO",
+  "source": "这些坑的来源说明",
+  "categories": [{ "id": "event", "name": "事件与触发时机", "summary": "...", "count": 9 }],
+  "entries": [{
+    "id": "event-after-suffix",            // 稳定 id，测试与工具按它取条目
+    "category": "event",                   // 必须是 categories 里的 id
+    "title": "触发名带 After，但 event.name 不带",
+    "severity": "fatal",                   // fatal | high | medium | low
+    "symptom": "现象：永远不触发",
+    "rootCause": "根因：触发登记名与事件名不是一回事",
+    "wrong": "错误写法",                    // 源码片段
+    "right": "正确写法",                    // 源码片段
+    "check": ["event\\.name\\s*===?\\s*[\"'][A-Za-z]+After[\"']"],  // 自检正则
+    "tags": ["cardsDiscardAfter", "标记"]   // 检索关键词
+  }]
+}
+```
+
+- `check` 只用于「排序 + 体检」：命中说明这段代码很可能踩了这个坑；条目描述的是*要求*而非 bug 时（例如 `marktext`），命中只是提示，不应当作错误。
+- 检索打分：`description` 与 `tags`/`title`/`symptom`/`rootCause` 的 bigram 重合 + `tags` 关键词命中 + `code` 正则命中（权重最高）。
+- 条数要求：`selftest` 断言 ≥ 40 条、≥ 8 类、分类计数与条目数一致、关键条目可被检索。
+
 ## 3. HTTP API（全部 JSON，除 `/portrait` 返回 PNG）
 
 统一响应：成功 `{ ok: true, ... }`；失败 HTTP 4xx/5xx + `{ ok: false, error: "人话" }`。
@@ -148,7 +179,9 @@ dsh-noname/
   "nonameFound": true,
   "library": { "version": 1, "generatedAt": "...", "skillsTotal": 7000,
                "categories": [{ "id": "trigger", "name": "触发技", "count": 3200 }] },
-  "model": { "provider": "agent2api", "model": "deepseek-v4.1-flash", "label": "..." },
+  "pitfalls": { "version": 1, "total": 51,
+                "categories": [{ "id": "event", "name": "事件与触发时机", "count": 9, "summary": "..." }] },
+  "model": { "provider": "agent2api", "model": "deepseek-v4.1-flash", "label": "...", "maxTokens": 256000, "maxTokensSource": "model" },
   "pluginVersion": "1.1.0",
   "records": [ RecordMeta ]
 }
@@ -226,6 +259,27 @@ Host 用**真正会发出去的提示词**估算大小，供面板显示与「�
 
 ### POST `/match` `{ "description": "...", "categories": ["lock"], "limit": 5 }`
 只做匹配不做生成：`{ ok, matches: [ { id, name, pack, description, score, code } ] }`。
+
+### GET `/pitfalls`（易错库，与参考库并列）
+- `GET /pitfalls` → `{ ok, version, total, categories: [{ id, name, count, summary }], entries: [] }`
+- `GET /pitfalls?category=event` → 该分类条目 `{ ok, categories, category, entries: [Pitfall] }`
+- `GET /pitfalls?id=<条目id>` → `{ ok, categories, entry: Pitfall }`
+
+```jsonc
+// Pitfall
+{ "id": "event-after-suffix", "category": "event", "title": "触发名带 After，但 event.name 不带",
+  "severity": "fatal | high | medium | low",
+  "symptom": "技能永远不触发……", "rootCause": "……",
+  "wrong": "错误写法源码", "right": "正确写法源码",
+  "check": ["用于自检的正则"], "tags": ["检索关键词"] }
+```
+
+### POST `/pitfalls/match` `{ "description"?: string, "code"?: string, "limit"?: 6 }`
+按描述（bigram 相似 + 关键词）或代码（条目自带正则命中）排序：`{ ok, matches: [Pitfall & { score }] }`。
+
+### GET `/pitfalls` 之外的约定
+生成（`/generate`）与优化（`/optimize`）会自动把与本次技能描述最相关的易错条目写进提示词的「易错清单」小节；
+不压缩时最多 6 条，压缩时 3 条；命中记录写进 `analysis.pitfalls`。
 
 ### POST `/generate` `{ "form": Form, "portraitDataUrl"?: string }`
 **立即返回任务，不等生成**：`{ ok: true, job: JobBrief }`。生成在 Host 后台跑，面板关掉/切页/刷新都不影响；

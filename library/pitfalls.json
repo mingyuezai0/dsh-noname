@@ -1,0 +1,1031 @@
+{
+	"version": 1,
+	"generatedAt": "2026-12-10T08:13:52.616Z",
+	"source": "无名杀「谋荀攸」开发过程中真实踩过的坑：报错、根因、正误写法与自检特征。参考库教怎么写，本库教别怎么写。",
+	"categories": [
+		{
+			"id": "event",
+			"name": "事件与触发时机",
+			"summary": "事件名、触发登记名、触发角色（player/global/target）、先后顺序。写错就永远不触发或触发太早。",
+			"count": 9
+		},
+		{
+			"id": "mark",
+			"name": "标记与显示",
+			"summary": "addMark / markSkill / marktext / _bg / markcount：数字和图标到底怎么才画得出来。",
+			"count": 7
+		},
+		{
+			"id": "character",
+			"name": "角色技能表与派生",
+			"summary": "character.js 的 skills 到底该放哪些；觉醒、派生、隐藏技能怎么安排。",
+			"count": 5
+		},
+		{
+			"id": "state",
+			"name": "计数与状态",
+			"summary": "用 storage 记录什么、基线怎么设、怎么去重、什么时候该清空。",
+			"count": 6
+		},
+		{
+			"id": "api",
+			"name": "引擎 API 与字段",
+			"summary": "这个引擎没有的方法/字段，以及相似 API 的正确用法。",
+			"count": 6
+		},
+		{
+			"id": "install",
+			"name": "安装与文件拼接",
+			"summary": "把生成的包塞进已有包时，逗号、键名、分组登记这些致命细节。",
+			"count": 6
+		},
+		{
+			"id": "prompt",
+			"name": "提示词与模型输出",
+			"summary": "参考范例照抄、输出截断、只给部分文件时的处理。",
+			"count": 4
+		},
+		{
+			"id": "animate",
+			"name": "动画与展示",
+			"summary": "技能动画、弹窗、技能栏多一行。",
+			"count": 2
+		},
+		{
+			"id": "data",
+			"name": "卡牌与静态数据",
+			"summary": "cardimage、图片键、lib.card 查表这类静态数据的一致性。",
+			"count": 2
+		},
+		{
+			"id": "verify",
+			"name": "验证与定位方法",
+			"summary": "怎么确认真的是新代码在跑、怎么在无浏览器情况下验证技能逻辑。",
+			"count": 4
+		}
+	],
+	"entries": [
+		{
+			"id": "event-after-suffix",
+			"category": "event",
+			"title": "触发名带 After，但 event.name 不带",
+			"severity": "fatal",
+			"symptom": "技能永远不触发：没有日志、标记不增加、觉醒不发生。",
+			"rootCause": "trigger 里写 \"cardsDiscardAfter\" / \"loseAfter\" 只是「登记名」，引擎真正触发时事件对象的 name 仍是 cardsDiscard / lose（After 是触发阶段后缀）。用 event.name === \"cardsDiscardAfter\" 判断恒为 false。",
+			"wrong": "trigger: { global: [\"cardsDiscardAfter\"] },\nfilter(event, player) {\n\treturn event.name === \"cardsDiscardAfter\";\n}",
+			"right": "trigger: { global: [\"cardsDiscardAfter\"] },\nfilter(event, player) {\n\t// 事件名没有 After 后缀\n\treturn event.name === \"cardsDiscard\" && !!event.cards?.length;\n}",
+			"check": [
+				"event\\.name\\s*===?\\s*[\"'][A-Za-z]+After[\"']"
+			],
+			"tags": [
+				"cardsDiscardAfter",
+				"loseAfter",
+				"event.name",
+				"trigger",
+				"弃牌堆",
+				"标记",
+				"计数"
+			]
+		},
+		{
+			"id": "event-getd-vs-cards",
+			"category": "event",
+			"title": "After 事件的牌在 getd()，不在 event.cards",
+			"severity": "high",
+			"symptom": "filter 里拿到空数组，认为「没有牌」，于是不计数。",
+			"rootCause": "lose / cardsDiscard 这类事件的 cards 可能是空的，真正进入弃牌堆的牌要通过 event.getd() 取（内部按位置过滤）。",
+			"wrong": "const num = event.cards.filter(card => get.type(card) === \"trick\").length;",
+			"right": "const cards = typeof event.getd === \"function\" ? event.getd() : event.cards || [];\nconst num = cards.filter(card => get.type(card) === \"trick\").length;",
+			"check": [
+				"\\.cards\\s*\\.filter\\("
+			],
+			"tags": [
+				"getd",
+				"cardsDiscard",
+				"lose",
+				"弃牌堆",
+				"计数",
+				"锦囊"
+			]
+		},
+		{
+			"id": "event-global-target-field",
+			"category": "event",
+			"title": "global 触发的 useCardToPlayer 没有 event.target",
+			"severity": "fatal",
+			"symptom": "运行时 event.target 是 undefined，或用它比较永远不成立。",
+			"rootCause": "useCardToPlayer 是对使用者的全局事件，目标在 event.targets 里；逐目标的事件是 useCardToPlayered（player 视角）或 useCardToBefore（target 视角）。",
+			"wrong": "trigger: { global: \"useCardToPlayer\" },\nfilter(event, player) { return event.target === player; }",
+			"right": "trigger: { target: \"useCardToBefore\" },\nasync content(event, trigger, player) {\n\tif (trigger.card && get.type(trigger.card) === \"trick\") trigger.cancel();\n}",
+			"check": [
+				"global\\s*:\\s*[\"']useCardToPlayer[\"'][\\s\\S]{0,120}event\\.target\\b"
+			],
+			"tags": [
+				"useCardToPlayer",
+				"useCardToBefore",
+				"event.target"
+			]
+		},
+		{
+			"id": "event-damage-phase",
+			"category": "event",
+			"title": "伤害时机选错：damageBegin4 才是「扣血前最后一次机会」",
+			"severity": "high",
+			"symptom": "减伤写在了 damageEnd（已经扣完血）或用了 damage 事件名判断，导致减伤只改数字没有效果。",
+			"rootCause": "damage 事件的 num 在 damageBegin 系列里可改，damageBegin4 是最后一道；damageEnd 时伤害已经结算完。另外 trigger 里写 player: \"damageEnd\" 时 event.name 是 \"damage\"。",
+			"wrong": "trigger: { player: \"damageEnd\" },\ncontent(event, trigger) { trigger.num--; }",
+			"right": "trigger: { player: \"damageBegin4\" },\nfilter(event, player) { return Number(event.num) > 0; },\nasync content(event, trigger, player) { trigger.num--; if (trigger.num <= 0) trigger.cancel(); }",
+			"check": [
+				"trigger\\s*:\\s*\\{[^}]*damageEnd[^}]*\\}[\\s\\S]{0,160}trigger\\.num--"
+			],
+			"tags": [
+				"damageBegin4",
+				"damageEnd",
+				"num",
+				"cancel"
+			]
+		},
+		{
+			"id": "event-phase-names",
+			"category": "event",
+			"title": "phaseBefore / phaseBegin / phase 的区别",
+			"severity": "medium",
+			"symptom": "「游戏开始时给标记」写成了 phaseBefore 却拿不到；或者每回合都触发一次。",
+			"rootCause": "phaseBefore 是阶段开始前的全局事件（event.name 为 \"phase\"），phaseBegin 是当前回合角色的阶段开始。想「开局一次」要用 gameStart / enterGame，或者 phase + game.phaseNumber === 0 + 自己的去重标记。",
+			"wrong": "trigger: { global: \"phaseBefore\" },\ncontent() { player.addMark(\"ce\", 3); }",
+			"right": "init(player) { player.storage.started = true; player.addMark(\"ce\", 3); }\n// 触发兜底：\ntrigger: { player: [\"enterGame\"], global: [\"gameStart\"] },\nfilter(event, player) { return !player.storage.started; }",
+			"check": [
+				"trigger\\s*:\\s*\\{[^}]*phaseBefore[^}]*\\}[\\s\\S]{0,200}addMark\\([^)]*\\)"
+			],
+			"tags": [
+				"phaseBefore",
+				"gameStart",
+				"enterGame",
+				"init"
+			]
+		},
+		{
+			"id": "event-skill-load-init",
+			"category": "event",
+			"title": "「角色拿到技能时」的时机：init 钩子最可靠",
+			"severity": "high",
+			"symptom": "靠 gameStart/enterGame 触发给初始标记，中途加入或重开局时拿不到；或者整条触发根本进不去。",
+			"rootCause": "技能对象上的 init(player) 在角色装载技能时必然调用，与任何事件无关；gameStart/enterGame 依赖对局流程，容易漏。",
+			"wrong": "trigger: { global: [\"gameStart\"] },\ncontent(event, trigger, player) { player.storage.mark = 3; }",
+			"right": "init(player) {\n\tif (player.storage.mark) return;\n\tplayer.storage.mark = 3;\n\tplayer.markSkill(\"mark_skill\");\n}",
+			"check": [
+				"storage\\.[A-Za-z0-9_$]+\\s*=\\s*\\d+[\\s\\S]{0,120}(gameStart|enterGame)"
+			],
+			"tags": [
+				"init",
+				"gameStart",
+				"enterGame",
+				"markSkill"
+			]
+		},
+		{
+			"id": "event-global-history-keys",
+			"category": "event",
+			"title": "game.getGlobalHistory 只有五个键，没有 cardsDiscard",
+			"severity": "fatal",
+			"symptom": "取到的历史恒为 undefined，计数永远是初始值。",
+			"rootCause": "这个引擎的 _status.globalHistory 每轮只 push cardMove / custom / useCard / changeHp / everything；cardsDiscard 并不是合法键。",
+			"wrong": "const list = game.getGlobalHistory(\"cardsDiscard\");\nconst num = (list || []).length;",
+			"right": "const history = game.getGlobalHistory(\"cardMove\");\nconst num = (history || []).filter(evt => [\"cardsDiscard\", \"lose\"].includes(evt.name)).length;",
+			"check": [
+				"getGlobalHistory\\(\\s*[\"']cardsDiscard[\"']"
+			],
+			"tags": [
+				"getGlobalHistory",
+				"cardMove",
+				"everything"
+			]
+		},
+		{
+			"id": "event-firstdo-and-triggered-name",
+			"category": "event",
+			"title": "同一事件被多个触发点命中时的去重",
+			"severity": "medium",
+			"symptom": "同一张牌进了弃牌堆，标记却加了 2~3 次。",
+			"rootCause": "一张牌离开某区域会同时产生 lose 与 cardsDiscard 事件，多个 trigger 都会命中；只在事件层去重不够。",
+			"wrong": "if (trigger.__counted) return;\ntrigger.__counted = true;\n// 同一张牌仍然会被两个不同事件各算一次",
+			"right": "for (const card of cards) {\n\tif (card.__ce_counted) continue;\n\tcard.__ce_counted = true;\n\tcounted += 1;\n}",
+			"check": [
+				"addMark\\([^)]*\\)[\\s\\S]{0,40}\\n[\\s\\S]{0,40}addMark\\("
+			],
+			"tags": [
+				"lose",
+				"cardsDiscard",
+				"dedupe"
+			]
+		},
+		{
+			"id": "event-usable-cost",
+			"category": "event",
+			"title": "可发动触发技必须有 cost，锁定技不要写 cost",
+			"severity": "medium",
+			"symptom": "技能要么不询问直接发动，要么点了没反应。",
+			"rootCause": "非 forced 的触发技要在 cost 里询问并写 event.result；forced 的技能写 cost 反而会卡住流程。",
+			"wrong": "forced: false,\nasync content(event, trigger, player) { await player.draw(1); }",
+			"right": "async cost(event, trigger, player) {\n\tevent.result = await player.chooseBool(get.prompt(\"skill\"), get.prompt2(\"skill\")).forResult();\n},\nasync content(event, trigger, player) { await player.draw(1); }",
+			"check": [
+				"forced\\s*:\\s*false"
+			],
+			"tags": [
+				"cost",
+				"forced",
+				"chooseBool"
+			]
+		},
+		{
+			"id": "mark-holder-skill",
+			"category": "mark",
+			"title": "标记必须由「带 marktext 的技能」持有",
+			"severity": "fatal",
+			"symptom": "addMark 没报错，但武将牌上没有图标也没有数字。",
+			"rootCause": "addMark(name) 会把 name 当成技能 id 去找 lib.skill[name].marktext / intro；随便起个名字或挂在会失效的技能上，就画不出来。",
+			"wrong": "player.addMark(\"ce\", 3);  // lib.skill.ce 不存在",
+			"right": "// 单独一个隐藏技能持有这枚标记\ndnmvp4b_ce: { nopop: true, mark: true, marktext: \"策\", intro: { name: \"策\", content: \"mark\", markcount: s => Math.min(s, 12) } },\nplayer.addMark(\"dnmvp4b_ce\", 3);",
+			"check": [
+				"addMark\\(\\s*[\"'][A-Za-z0-9_$]+[\"']"
+			],
+			"tags": [
+				"addMark",
+				"marktext",
+				"intro",
+				"nopop",
+				"标记",
+				"显示",
+				"数字"
+			]
+		},
+		{
+			"id": "mark-bg-translate",
+			"category": "mark",
+			"title": "标记牌上的字取自 <技能id>_bg",
+			"severity": "high",
+			"symptom": "标记出来了，但牌面是空白（有数量没字）。",
+			"rootCause": "player.mark() 用 lib.translate[name + \"_bg\"] 画字；_bg 只在引擎处理 marktext 时自动生成，包内静态数据不一定有。",
+			"wrong": "translate: { dnmvp4b_ce: \"策\" }",
+			"right": "translate: { dnmvp4b_ce: \"策\", dnmvp4b_ce_bg: \"策\" }",
+			"check": [
+				"marktext\\s*:"
+			],
+			"tags": [
+				"_bg",
+				"translate",
+				"marktext",
+				"标记",
+				"显示"
+			]
+		},
+		{
+			"id": "mark-mark-flag",
+			"category": "mark",
+			"title": "mark: true 才保证数字一直显示",
+			"severity": "high",
+			"symptom": "标记时有时无，数量为 0 就消失或被 unmark。",
+			"rootCause": "removeMark 里会用 storage[i] || lib.skill[i].mark 决定 markSkill 还是 unmarkSkill；没有 mark: true，数量归零标记就被拆掉。",
+			"wrong": "dnmvp4b_ce: { nopop: true, marktext: \"策\", intro: { content: \"mark\" } }",
+			"right": "dnmvp4b_ce: { nopop: true, mark: true, marktext: \"策\", intro: { content: \"mark\" } }",
+			"check": [
+				"marktext\\s*:"
+			],
+			"tags": [
+				"mark",
+				"removeMark",
+				"unmarkSkill"
+			]
+		},
+		{
+			"id": "mark-count-clamp",
+			"category": "mark",
+			"title": "数量上限要自己封顶",
+			"severity": "medium",
+			"symptom": "标记一路涨到 30、40，描述里的「最多 12」形同虚设。",
+			"rootCause": "addMark 不封顶；intro.markcount 只影响显示，不影响 storage。",
+			"wrong": "player.addMark(\"dnmvp4b_ce\", num);",
+			"right": "const gap = 12 - player.countMark(\"dnmvp4b_ce\");\nif (gap > 0) player.addMark(\"dnmvp4b_ce\", Math.min(num, gap));\n// intro.markcount 也封顶，避免显示与 storage 不一致\nmarkcount: storage => Math.min(Number(storage) || 0, 12)",
+			"check": [
+				"addMark\\("
+			],
+			"tags": [
+				"markcount",
+				"addMark",
+				"clamp",
+				"标记",
+				"数量",
+				"上限"
+			]
+		},
+		{
+			"id": "mark-log-flag",
+			"category": "mark",
+			"title": "addMark 的第三个参数 false 会吞掉日志",
+			"severity": "medium",
+			"symptom": "标记到底加没加看不出来，排查时只能猜。",
+			"rootCause": "addMark(name, num, log)：log === false 时不写 game.log。",
+			"wrong": "player.addMark(\"dnmvp4b_ce\", 3, false);",
+			"right": "player.addMark(\"dnmvp4b_ce\", 3);  // 保留日志\n// 或自己写 game.log(player, \"获得了\", \"#g【策】\", \"×3\")",
+			"check": [
+				"addMark\\([^)]*,\\s*false\\s*\\)"
+			],
+			"tags": [
+				"addMark",
+				"game.log"
+			]
+		},
+		{
+			"id": "mark-after-add",
+			"category": "mark",
+			"title": "addMark 之后显式 markSkill 一次",
+			"severity": "medium",
+			"symptom": "storage 有数字，界面不刷新（尤其没有 UI 初始化动画时）。",
+			"rootCause": "addMark 内部会 markSkill，但在界面尚未建立或技能被禁用时可能不生效；显式再调一次最稳。",
+			"wrong": "player.storage.dnmvp4b_ce = 3;",
+			"right": "player.storage.dnmvp4b_ce = 3;\nplayer.markSkill(\"dnmvp4b_ce\");",
+			"check": [
+				"storage\\.[A-Za-z0-9_$]+\\s*=\\s*\\d+"
+			],
+			"tags": [
+				"markSkill",
+				"storage"
+			]
+		},
+		{
+			"id": "mark-hidden-skill-nopop",
+			"category": "mark",
+			"title": "隐藏技能用 nopop，附加触发用 subSkill",
+			"severity": "medium",
+			"symptom": "技能栏多出一行「狂澜」或「策」，玩家看到莫名其妙。",
+			"rootCause": "只要技能 id 出现在 character.js 的 skills 里且没有 nopop/charlotte，技能栏就会列出来；附加给某个技能的效果应该放进它的 subSkill。",
+			"wrong": "character: { skills: [\"skill1\", \"skill2\", \"skill2_null\"] }",
+			"right": "character: { skills: [\"skill1\", \"skill2\"] },\nskill2: { subSkill: { null: { charlotte: true, trigger: { target: \"useCardToBefore\" } } } }",
+			"check": [
+				"skills\\s*:\\s*\\[[^\\]]*_[a-zA-Z]+[\"']"
+			],
+			"tags": [
+				"subSkill",
+				"charlotte",
+				"nopop",
+				"skills"
+			]
+		},
+		{
+			"id": "character-derivation-in-skills",
+			"category": "character",
+			"title": "派生技能不能写进 character.skills",
+			"severity": "fatal",
+			"symptom": "武将开局就带着「狂澜」，依赖「还没获得该技能」的判断全部失效（例如奖励标记永远不涨、觉醒动画乱弹）。",
+			"rootCause": "character.js 的 skills 是「开局拥有」；derivation 是靠 awakenSkill / addSkills 之后获得的技能，不能提前放进 skills。",
+			"wrong": "skills: [\"dnmvp4b_skill1\", \"dnmvp4b_skill2\", \"dnmvp4b_ce\"]",
+			"right": "skills: [\"dnmvp4b_skill1\", \"dnmvp4b_ce\"],\n// dnmvp4b_skill2 作为 derivation，觉醒时 addSkills 获得",
+			"check": [
+				"derivation\\s*:\\s*\\[?[\"']"
+			],
+			"tags": [
+				"derivation",
+				"skills",
+				"awakenSkill",
+				"addSkills",
+				"狂澜",
+				"觉醒",
+				"派生",
+				"开局"
+			]
+		},
+		{
+			"id": "character-filter-after-awaken",
+			"category": "character",
+			"title": "觉醒后 filter 必须自己失效",
+			"severity": "high",
+			"symptom": "觉醒后还在加标记 / 反复觉醒 / 动画重复播。",
+			"rootCause": "awakenSkill 只是把技能标记为已觉醒并禁用，trigger 仍可能命中；filter 里要自己排除。",
+			"wrong": "filter(event, player) { return player.countMark(\"ce\") >= 12; }",
+			"right": "filter(event, player) { return !player.storage.awakened; },\nasync content(event, trigger, player) {\n\tif (player.storage.awakened) return;\n\tplayer.storage.awakened = true;\n\tplayer.awakenSkill(\"skill1\");\n}",
+			"check": [
+				"awakenSkill\\(",
+				"juexingji\\s*:\\s*true"
+			],
+			"tags": [
+				"awakenSkill",
+				"juexingji",
+				"filter"
+			]
+		},
+		{
+			"id": "character-awaken-reward",
+			"category": "character",
+			"title": "觉醒的奖励要写清楚：掉体力上限 / 摸牌不是自动的",
+			"severity": "medium",
+			"symptom": "以为觉醒会摸 12 张，实际只是减了体力上限、拿到新技能。",
+			"rootCause": "awakenSkill 只做「标记已觉醒 + 禁用技能」，掉落/回复/摸牌都要自己写。",
+			"wrong": "content() { player.awakenSkill(\"skill1\"); }",
+			"right": "content() {\n\tplayer.awakenSkill(\"skill1\");\n\tawait player.loseMaxHp();\n\tawait player.addSkills(\"skill2\");\n\tawait player.draw(12);  // 想要摸牌就显式写\n}",
+			"check": [
+				"awakenSkill\\([^)]*\\)\\s*;\\s*\\n"
+			],
+			"tags": [
+				"awakenSkill",
+				"loseMaxHp",
+				"addSkills",
+				"draw"
+			]
+		},
+		{
+			"id": "character-characterid-consistency",
+			"category": "character",
+			"title": "角色 id / 技能 id 必须跨文件一致",
+			"severity": "fatal",
+			"symptom": "游戏里显示成裸 id、技能找不到；或者覆盖安装变成多一个同名武将。",
+			"rootCause": "character.js 的键、translate 的键、pinyin 的中文名、record.ids 必须一一对应；优化/安装时不能重新推导 id。",
+			"wrong": "character: { dnmvp4_gmvp4: {...} }\ntranslate: { dnmvp4_xunyou: \"荀攸\" }",
+			"right": "// 同一套 id\ncharacter: { dnmvp4_xunyou: {...} }\ntranslate: { dnmvp4_xunyou: \"荀攸\", dnmvp4_skill1: \"奇策\", dnmvp4_skill1_info: \"…\" }",
+			"check": [
+				"character\\s*:\\s*\\{"
+			],
+			"tags": [
+				"characterId",
+				"translate",
+				"ids"
+			]
+		},
+		{
+			"id": "character-sort-register",
+			"category": "character",
+			"title": "武将必须在 characterSort 里登记，否则列表里看不到",
+			"severity": "high",
+			"symptom": "dist 里有这个武将，游戏武将列表里找不到。",
+			"rootCause": "loadCharacter 只把武将放进 lib.character；列表按 characterSort 分组渲染，没登记就不显示。",
+			"wrong": "// 只改了 character.js / translate.js",
+			"right": "// sort.js（或包内 characterSort）里登记：\ncharacterSort: { diy_default: [\"dnmvp4b_xunyou\"] },\ncharacterSortTranslate: { diy_default: \"荀攸组\" }",
+			"check": [
+				"characterSort"
+			],
+			"tags": [
+				"characterSort",
+				"sort.js",
+				"list"
+			]
+		},
+		{
+			"id": "state-pack-baseline",
+			"category": "state",
+			"title": "按弃牌堆总量计数必须记基线",
+			"severity": "fatal",
+			"symptom": "刚拿到技能就「已经攒满」→ 直接觉醒 / 直接摸牌。",
+			"rootCause": "弃牌堆是全局的，中途加入时里面已经有牌；不记基线就会把别人的历史算成自己的。",
+			"wrong": "const want = Math.min(3 + countTricks(), 12);",
+			"right": "init(player) { player.storage.base = countTricks(); }\nasync content() { const gained = Math.max(0, countTricks() - player.storage.base); }",
+			"check": [
+				"ui\\.discardPile"
+			],
+			"tags": [
+				"discardPile",
+				"baseline",
+				"init",
+				"弃牌堆",
+				"计数",
+				"标记",
+				"觉醒",
+				"狂澜"
+			]
+		},
+		{
+			"id": "state-count-only-tricks",
+			"category": "state",
+			"title": "只数锦囊牌：type 要判 trick 与 delay",
+			"severity": "medium",
+			"symptom": "基本牌、装备牌进弃牌堆也加标记。",
+			"rootCause": "get.type(card) 返回 basic / trick / delay / equip 等；延时锦囊是 \"delay\"，不是 \"trick\"。",
+			"wrong": "if (get.type2(card) === \"trick\") count += 1;",
+			"right": "const type = get.type(card); // basic / trick / delay / equip\nif (type === \"trick\" || type === \"delay\") count += 1;",
+			"check": [
+				"get\\.type2\\("
+			],
+			"tags": [
+				"get.type",
+				"trick",
+				"delay",
+				"弃牌堆",
+				"计数",
+				"锦囊"
+			]
+		},
+		{
+			"id": "state-per-card-flag",
+			"category": "state",
+			"title": "逐张去重要打在牌上，不要打在事件上",
+			"severity": "high",
+			"symptom": "同一张牌被算两次；或第一次算过之后再触发就永远不算。",
+			"rootCause": "一张牌可能依次出现在 lose、cardsDiscard 两个事件里；事件对象每次新建，标记要挂在 card 上。",
+			"wrong": "if (trigger.counted) return;\ntrigger.counted = true;",
+			"right": "if (card.__ce_counted) continue;\ncard.__ce_counted = true;",
+			"check": [
+				"trigger\\.[A-Za-z0-9_$]+\\s*=\\s*true"
+			],
+			"tags": [
+				"dedupe",
+				"card",
+				"lose",
+				"cardsDiscard",
+				"弃牌堆",
+				"计数",
+				"重复"
+			]
+		},
+		{
+			"id": "state-storage-namespace",
+			"category": "state",
+			"title": "storage 键要带技能前缀，且只存原始数据",
+			"severity": "medium",
+			"symptom": "两个技能互相覆盖 storage；或 storage 里塞了函数、UI 对象导致同步失败。",
+			"rootCause": "storage 会被序列化/广播；用了通用键名（如 \"count\"）会和别的技能撞。",
+			"wrong": "player.storage.count = 3;",
+			"right": "player.storage.dnmvp4b_ce = 3;  // 前缀 + 只存数字/数组",
+			"check": [
+				"storage\\.[A-Za-z]+\\s*="
+			],
+			"tags": [
+				"storage",
+				"namespace"
+			]
+		},
+		{
+			"id": "state-recount-idempotent",
+			"category": "state",
+			"title": "重算式技能必须幂等",
+			"severity": "high",
+			"symptom": "每触发一次数值就翻倍。",
+			"rootCause": "用「加一次」写在多个触发点里，触发点越多加得越多；应该按事实重算目标值，再补差值。",
+			"wrong": "async content() { player.addMark(\"ce\", 1); }",
+			"right": "async content() {\n\tconst want = Math.min(3 + gained, 12);\n\tconst current = player.countMark(\"ce\");\n\tif (want > current) player.addMark(\"ce\", want - current);\n\telse if (want < current) player.removeMark(\"ce\", current - want);\n}",
+			"check": [
+				"async content\\([^)]*\\)\\s*\\{[^}]*addMark\\("
+			],
+			"tags": [
+				"idempotent",
+				"addMark",
+				"removeMark",
+				"计数",
+				"标记",
+				"幂等"
+			]
+		},
+		{
+			"id": "state-awaken-single-shot",
+			"category": "state",
+			"title": "觉醒类只执行一次，状态要落盘",
+			"severity": "high",
+			"symptom": "体力上限掉了两三次；或动画反复播。",
+			"rootCause": "同一条件被多个触发点命中，content 里没有一次性判断。",
+			"wrong": "if (player.isDamaged() && count >= 12) { await player.loseMaxHp(); }",
+			"right": "if (player.storage.awakened) return;\nif (!player.isDamaged() || count < 12) return;\nplayer.storage.awakened = true;\nplayer.awakenSkill(\"skill1\");\nawait player.loseMaxHp();",
+			"check": [
+				"loseMaxHp\\("
+			],
+			"tags": [
+				"awaken",
+				"once",
+				"loseMaxHp"
+			]
+		},
+		{
+			"id": "api-nullified-targets",
+			"category": "api",
+			"title": "没有 trigger.nullifiedTargets 这个字段",
+			"severity": "fatal",
+			"symptom": "can't access property \"add\", trigger.nullifiedTargets is undefined。",
+			"rootCause": "这个引擎里让牌失效是取消目标端事件（useCardToBefore + trigger.cancel），没有 nullifiedTargets。",
+			"wrong": "trigger.targets.remove(player);\ntrigger.nullifiedTargets.add(player);",
+			"right": "trigger: { target: \"useCardToBefore\" },\nasync content(event, trigger, player) { trigger.cancel(); }",
+			"check": [
+				"nullifiedTargets"
+			],
+			"tags": [
+				"nullifiedTargets",
+				"cancel",
+				"useCardToBefore",
+				"锦囊",
+				"无效",
+				"取消"
+			]
+		},
+		{
+			"id": "api-targets-remove",
+			"category": "api",
+			"title": "trigger.targets 是角色数组，增删要走引擎事件",
+			"severity": "medium",
+			"symptom": "用 targets.remove 改目标后结算依旧，或直接报错。",
+			"rootCause": "直接改 targets 不等于取消这张牌对某角色的结算；要用 cancel / nullified 机制，或用 useCardToBefore 取消目标端事件。",
+			"wrong": "trigger.targets.remove(player);",
+			"right": "trigger: { target: \"useCardToBefore\" },\ncontent(event, trigger) { trigger.cancel(); }",
+			"check": [
+				"targets\\.remove\\("
+			],
+			"tags": [
+				"targets",
+				"cancel"
+			]
+		},
+		{
+			"id": "api-cardimage-key",
+			"category": "api",
+			"title": "cardimage 必须是卡牌表里的键，不是图片名",
+			"severity": "fatal",
+			"symptom": "can't access property \"image\", lib.card[bg] is undefined（制造/获得该牌时崩）。",
+			"rootCause": "card.js 初始化时用 lib.card[info.cardimage].image；cardimage 填了不存在的卡名就崩。图片名和卡牌键是两回事。",
+			"wrong": "dagongche_attack: { cardimage: \"dagongche\" }  // 只有 dagongche.png，没有 lib.card.dagongche",
+			"right": "dagongche_attack: { cardimage: \"dagongche_attack\" }  // image/card/dagongche_attack.png",
+			"check": [
+				"cardimage\\s*:\\s*[\"'][^\"']+[\"']"
+			],
+			"tags": [
+				"cardimage",
+				"lib.card",
+				"image",
+				"卡牌",
+				"图片"
+			]
+		},
+		{
+			"id": "api-index-pack-keys",
+			"category": "api",
+			"title": "index.js 返回的键名必须是引擎认识的",
+			"severity": "fatal",
+			"symptom": "整个游戏起不来：加载内容失败，loadCharacter 抛 cannot read properties of undefined。",
+			"rootCause": "loadCharacter 按返回对象的每个键去 lib 找同名表；写了 pinyin（应为 pinyins）就直接崩。",
+			"wrong": "return { name: \"diy\", character, skill, translate, pinyin };",
+			"right": "return { name: \"diy\", character, skill, translate, pinyins: { ...pinyins } };",
+			"check": [
+				"pinyin\\s*[,:]"
+			],
+			"tags": [
+				"index.js",
+				"pinyins",
+				"loadCharacter"
+			]
+		},
+		{
+			"id": "api-mark-name-is-skill",
+			"category": "api",
+			"title": "addMark 的参数是技能 id，不是「标记名」",
+			"severity": "high",
+			"symptom": "标记不显示，或 get.info 拿不到导致日志里出现 undefined。",
+			"rootCause": "addMark 内部用 get.info(name) 取 intro / marktext，名字必须是 lib.skill 里存在的技能。",
+			"wrong": "player.addMark(\"策\", 3);",
+			"right": "player.addMark(\"dnmvp4b_ce\", 3);  // dnmvp4b_ce 是隐藏技能 id",
+			"check": [
+				"addMark\\(\\s*[\"'][^\"']*[\\u4e00-\\u9fff]"
+			],
+			"tags": [
+				"addMark",
+				"get.info",
+				"skill id",
+				"标记",
+				"显示"
+			]
+		},
+		{
+			"id": "api-get-type-vs-type2",
+			"category": "api",
+			"title": "get.type 与 get.type2 的返回值不一样",
+			"severity": "medium",
+			"symptom": "本想判断「锦囊」，用 type2 得到的是「普通锦囊/延时锦囊」这类分类，判断永远不成立。",
+			"rootCause": "get.type(card) 给 basic/trick/delay/equip 等原始类型；get.type2 会做合并（把 delay 也算作 trick 等），语义不同。",
+			"wrong": "if (get.type2(card) === \"trick\") …",
+			"right": "const type = get.type(card);\nif (type === \"trick\" || type === \"delay\") …",
+			"check": [
+				"get\\.type2\\("
+			],
+			"tags": [
+				"get.type",
+				"get.type2"
+			]
+		},
+		{
+			"id": "install-missing-comma",
+			"category": "install",
+			"title": "往已有包追加内容：最后一条没有逗号就语法崩",
+			"severity": "fatal",
+			"symptom": "追加后无法编译（Unexpected identifier / Unexpected token）。",
+			"rootCause": "生成文件里最后一个对象成员通常没有尾逗号；拼进别人的对象时必须在末尾补逗号。",
+			"wrong": "text.replace(\"}\", \"\\n\\tnewKey: value\\n}\")",
+			"right": "const trimmed = head.replace(/[ \\t\\r\\n]+$/, \"\");\nconst needsComma = last !== \"\" && last !== \"{\" && last !== \",\";\nconst head = needsComma ? `${trimmed},${tail}` : head;",
+			"check": [
+				"\\},\\s*$"
+			],
+			"tags": [
+				"comma",
+				"splice",
+				"translate.js",
+				"安装",
+				"逗号",
+				"追加"
+			]
+		},
+		{
+			"id": "install-translate-lines",
+			"category": "install",
+			"title": "translate/pinyin 是「一行一条」，拼接要保证每行带逗号",
+			"severity": "high",
+			"symptom": "多行文案拼进去之后整份文件语法错，或者少了几条。",
+			"rootCause": "从记录里按行取 translate 时，最后一条通常不带逗号；一次拼多行就会变成 a: \"x\" b: \"y\"。",
+			"wrong": "lines.map(line => line.trim()).join(\"\\n\")",
+			"right": "lines.map(line => (line.trim().endsWith(\",\") ? line.trim() : line.trim() + \",\")).join(\"\\n\")",
+			"check": [
+				"translateLines\\.join\\("
+			],
+			"tags": [
+				"translate.js",
+				"pinyin.js",
+				"comma"
+			]
+		},
+		{
+			"id": "install-overwrite-by-id",
+			"category": "install",
+			"title": "覆盖安装要按 id 删旧条目再追加",
+			"severity": "high",
+			"symptom": "同一个 id 出现两条定义；或报「包里已经有 X」。",
+			"rootCause": "直接追加不做去重；正确做法是先把该 id 的旧条目从对象里删掉（注意连注释一起），再追加新条目。",
+			"wrong": "appendObject(text, newEntry);",
+			"right": "const stripped = removeObjectEntries(text, [id, ...skillIds]);\nconst next = appendObjectEntries(stripped, newEntry);",
+			"check": [
+				"包里已经有"
+			],
+			"tags": [
+				"overwrite",
+				"removeObjectEntries",
+				"覆盖",
+				"安装"
+			]
+		},
+		{
+			"id": "install-dist-rebuild",
+			"category": "install",
+			"title": "改了源码不等于游戏生效：dist 是构建产物",
+			"severity": "high",
+			"symptom": "源码明明改了，游戏还是旧行为。",
+			"rootCause": "游戏跑的是 dist/character/*.js；源码改动必须 pnpm build，浏览器还要强刷。",
+			"wrong": "// 只改了 apps/core/character/…",
+			"right": "pnpm build  # 重建 dist\n# 然后浏览器 Ctrl+F5",
+			"check": [
+				"dist/character"
+			],
+			"tags": [
+				"dist",
+				"build",
+				"cache"
+			]
+		},
+		{
+			"id": "install-browser-cache",
+			"category": "install",
+			"title": "普通刷新可能吃到旧 bundle",
+			"severity": "medium",
+			"symptom": "改了代码、行为没变，于是怀疑「根本没改」。",
+			"rootCause": "浏览器缓存 / Service Worker 会继续用旧 JS；必须 Ctrl+F5，或直接看加载地址与内容指纹。",
+			"wrong": "// 以为改了就会立刻生效",
+			"right": "// 强制刷新后核对实际加载到的内容：\nperformance.getEntriesByType(\"resource\")\n\t.filter(r => r.name.includes(\"character/diy.js\"))\n\t.map(r => r.name + \" @ \" + Math.round(r.responseEnd));",
+			"check": [],
+			"tags": [
+				"cache",
+				"Ctrl+F5",
+				"performance"
+			]
+		},
+		{
+			"id": "install-sort-js",
+			"category": "install",
+			"title": "新武将不进 sort.js 就不出现在列表",
+			"severity": "high",
+			"symptom": "安装成功、dist 里也有，游戏里就是找不到。",
+			"rootCause": "characterSort 是列表的数据源，追加武将时要同步登记分组并补分组名。",
+			"wrong": "// 只写了 character.js / skill.js / translate.js",
+			"right": "sort.js:\ncharacterSort: { diy_default: [\"dnmvp4b_xunyou\"] },\ncharacterSortTranslate: { diy_default: \"荀攸组\" }",
+			"check": [
+				"characterSort"
+			],
+			"tags": [
+				"sort.js",
+				"characterSort",
+				"安装",
+				"列表",
+				"分组"
+			]
+		},
+		{
+			"id": "prompt-example-copy",
+			"category": "prompt",
+			"title": "参考范例只能学结构，不能整段照抄",
+			"severity": "high",
+			"symptom": "生成的技能和参考库里的某个技能一字不差，但描述完全不同。",
+			"rootCause": "模型会把「最相似的范例」当成答案抄下来；范例的用途只是 API 用法与结构参考。",
+			"wrong": "// 直接把匹配到的 code 贴进结果",
+			"right": "// 提示词里明确：只有描述几乎一致或只差数值才可沿用；\n// 生成后再做 shingle 覆盖率检测（≥0.72 视为照抄并要求重写）",
+			"check": [],
+			"tags": [
+				"copy",
+				"shingle",
+				"reference",
+				"照抄",
+				"范例",
+				"参考"
+			]
+		},
+		{
+			"id": "prompt-output-truncated",
+			"category": "prompt",
+			"title": "输出被截断：不要要求模型重写全部文件",
+			"severity": "high",
+			"symptom": "优化失败：模型输出被截断（达到输出上限）。",
+			"rootCause": "一次要求五个文件全量输出，输出预算被吃满；思考 token 也算在预算里。",
+			"wrong": "// 要求 files 里五个文件都给全量源码",
+			"right": "// 只要求输出这一轮改过的文件；重试时压缩输入（去注释/去范例）\n// 必要时只让模型输出 skill.js",
+			"check": [],
+			"tags": [
+				"maxTokens",
+				"truncated",
+				"partial",
+				"截断",
+				"输出",
+				"优化"
+			]
+		},
+		{
+			"id": "prompt-partial-files",
+			"category": "prompt",
+			"title": "模型只给部分文件时，未给出的要沿用上一版",
+			"severity": "high",
+			"symptom": "优化一次就把 translate.js / index.js 冲成模板，隐藏技能丢失。",
+			"rootCause": "合并策略写成了「缺失即用模板」；正确是「缺失即沿用源记录」。",
+			"wrong": "merged[name] = accepted.files[name] ?? template.files[name];",
+			"right": "merged[name] = accepted.files[name] ?? sourceFiles[name] ?? \"\";",
+			"check": [
+				"template\\.files\\["
+			],
+			"tags": [
+				"merge",
+				"partial",
+				"source"
+			]
+		},
+		{
+			"id": "prompt-json-newline",
+			"category": "prompt",
+			"title": "模型给的 JSON 常带裸换行 / 尾逗号",
+			"severity": "medium",
+			"symptom": "回复不是可解析的 JSON，整轮白跑。",
+			"rootCause": "把源码贴进 JSON 字符串时没转义换行；或手写 JSON 带尾逗号。",
+			"wrong": "JSON.parse(reply)",
+			"right": "// 先修：字符串内裸换行转 \\n、去掉尾逗号；失败再按 ``` 代码块分文件抓取\nconst parsed = parseModelReply(reply.text);",
+			"check": [
+				"JSON\\.parse\\("
+			],
+			"tags": [
+				"JSON",
+				"repair",
+				"fence"
+			]
+		},
+		{
+			"id": "animate-skill-animation",
+			"category": "animate",
+			"title": "skillAnimation 在技能上会导致「每次触发都播动画」",
+			"severity": "high",
+			"symptom": "一操作就弹技能动画；觉醒动画反复播。",
+			"rootCause": "引擎 trySkillAnimate 只看 lib.skill[name].skillAnimation，不看这次触发是不是「觉醒」。",
+			"wrong": "juexingji: true,\nskillAnimation: true,\nanimationColor: \"orange\"",
+			"right": "// 技能上不写 skillAnimation，改成觉醒分支里手动播一次：\ntry { player.$skill(lib.translate[\"skill1\"] || \"奇策\", true, \"orange\", \"main\"); } catch (e) {}",
+			"check": [
+				"skillAnimation\\s*:\\s*true"
+			],
+			"tags": [
+				"skillAnimation",
+				"$skill",
+				"animation",
+				"动画",
+				"觉醒"
+			]
+		},
+		{
+			"id": "animate-nopop-vs-charlotte",
+			"category": "animate",
+			"title": "nopop 与 charlotte 的区别",
+			"severity": "low",
+			"symptom": "隐藏技能还是出现在技能栏，或该隐藏的弹窗没隐藏。",
+			"rootCause": "nopop 隐藏技能弹窗/标记弹窗；charlotte 表示这是内部技能（不显示在技能栏）。附加触发两者常一起用。",
+			"wrong": "subSkill: { null: { trigger: { target: \"useCardToBefore\" } } }",
+			"right": "subSkill: { null: { charlotte: true, silence: true, trigger: { target: \"useCardToBefore\" } } }",
+			"check": [
+				"subSkill\\s*:\\s*\\{"
+			],
+			"tags": [
+				"nopop",
+				"charlotte",
+				"subSkill"
+			]
+		},
+		{
+			"id": "data-translate-bg",
+			"category": "data",
+			"title": "静态数据也要成对：<id> 与 <id>_bg、技能名与 _info",
+			"severity": "medium",
+			"symptom": "技能能跑但名字空白、描述空白、标记空白。",
+			"rootCause": "引擎按固定后缀取文案：技能名 id、描述 id_info、标记字 id_bg；缺一个就空白，不报错。",
+			"wrong": "translate: { my_skill: \"摸牌\" }",
+			"right": "translate: {\n\tmy_skill: \"摸牌\",\n\tmy_skill_info: \"出牌阶段限一次，你可以摸一张牌。\",\n\tmy_skill_bg: \"摸\",\n}",
+			"check": [
+				"_info\\s*:"
+			],
+			"tags": [
+				"translate",
+				"_info",
+				"_bg"
+			]
+		},
+		{
+			"id": "data-card-image-fallback",
+			"category": "data",
+			"title": "图片键与卡牌键分离：找不到图不等于数据错",
+			"severity": "medium",
+			"symptom": "卡面没图 / 报 lib.card[...] undefined，分不清是数据错还是缺图。",
+			"rootCause": "引擎先查 lib.card[cardimage]，再决定用 fullskin / modeimage / 默认图；cardimage 必须是卡牌键。",
+			"wrong": "cardimage: \"dagongche\"  // 图片名",
+			"right": "cardimage: \"dagongche_attack\"  // 卡牌键；图片按 image/card/<键>.png 找",
+			"check": [
+				"cardimage\\s*:"
+			],
+			"tags": [
+				"cardimage",
+				"image",
+				"fallback"
+			]
+		},
+		{
+			"id": "verify-headless-skill",
+			"category": "verify",
+			"title": "技能逻辑要能用桩对象跑一遍，不要只靠「看着对」",
+			"severity": "high",
+			"symptom": "改了七八轮仍在猜；同一类 bug 反复出现。",
+			"rootCause": "没有可执行的验证路径；只读代码看不出 filter 的返回值、计数器的变化。",
+			"wrong": "// 改完直接让玩家去试",
+			"right": "// 把技能对象当表达式求值，用桩 player / ui.discardPile / get.type 跑：\nconst skill = new Function(\"get\", \"game\", \"ui\", \"lib\", `return ({${block}});`)(stubGet, stubGame, stubUi, stubLib);\nskill.init(player);\nawait skill.content({}, { name: \"cardsDiscard\" }, player);\nassert(player.storage.ce === 7);",
+			"check": [],
+			"tags": [
+				"headless",
+				"stub",
+				"function eval"
+			]
+		},
+		{
+			"id": "verify-log-first",
+			"category": "verify",
+			"title": "触发没进还是界面没画：先用日志分清",
+			"severity": "high",
+			"symptom": "「不显示」和「没触发」混在一起排查，越改越乱。",
+			"rootCause": "标记不显示可能是没加、加了没 markSkill、markSkill 了但 _bg 缺字；三者现象一样。",
+			"wrong": "// 凭现象直接改实现",
+			"right": "// 在 content 里写 game.log(player, \"奇策：新增锦囊\", n, \"张 → 策 ×\", want);\n// 日志出现 = 触发了，问题在显示；日志不出现 = 触发没进",
+			"check": [
+				"game\\.log\\("
+			],
+			"tags": [
+				"game.log",
+				"diagnose"
+			]
+		},
+		{
+			"id": "verify-served-file",
+			"category": "verify",
+			"title": "怀疑「没改」时，直接核对服务器实际返回的文件",
+			"severity": "medium",
+			"symptom": "反复怀疑「到底有没有改」。",
+			"rootCause": "源码、dist、浏览器缓存三层，任何一层没更新都表现为「没改」。",
+			"wrong": "// 只检查源码文件",
+			"right": "// 方案一：抓运行中的地址\nInvoke-WebRequest http://127.0.0.1:PORT/character/diy.js\n// 方案二：直接查 dist 产物里的特征串\nSelect-String dist/character/diy.js -Pattern \"dnmvp4b_awakened\"",
+			"check": [],
+			"tags": [
+				"dist",
+				"served",
+				"verify"
+			]
+		},
+		{
+			"id": "verify-root-cause-before-fix",
+			"category": "verify",
+			"title": "先定位「假条件」，再改实现",
+			"severity": "high",
+			"symptom": "连续几轮都在改外围，真因一直没变。",
+			"rootCause": "真正让功能失效的往往是一条恒假判断（filter 里 hasSkill 提前为真、event.name 后缀不匹配、history 键不存在）；不定位它，改多少实现都没用。",
+			"wrong": "// 换写法、换触发点、换 API",
+			"right": "// 把可疑条件逐个 log 出来：\ngame.log(\"filter:\", event.name, player.hasSkill(\"x\"), player.storage.x);\n// 再决定改哪一行",
+			"check": [],
+			"tags": [
+				"root cause",
+				"debug"
+			]
+		}
+	]
+}

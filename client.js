@@ -120,6 +120,24 @@ window.__ModuleLoader__.load({
 			libCats: '{count} 个分类',
 			libVersion: '插件 v{version}',
 			libMissing: '参考库缺失，匹配与生成会退化为内置模板。',
+			tabLibrary: '库',
+			libPane: '参考库',
+			pitPane: '易错库',
+			libPaneHint: '参考库教「怎么写」：分类范例、公共写法。点分类加载范例。',
+			pitPaneHint: '易错库教「别怎么写」：真实事故的症状、根因与正误写法，也会自动塞进生成提示词。',
+			libCategoryLoad: '加载中…',
+			pitEmpty: '这个分类里还没有条目。',
+			pitTotal: '{count} 条',
+			pitSymptom: '症状',
+			pitRoot: '根因',
+			pitWrong: '别这样写',
+			pitRight: '应该这样写',
+			pitCheck: '自检正则',
+			pitSeverityFatal: '致命',
+			pitSeverityHigh: '严重',
+			pitSeverityMedium: '中等',
+			pitSeverityLow: '轻微',
+			pitMissing: '易错库缺失（library/pitfalls.json）。',
 			libNotFound: '没有找到无名杀源码目录，安装功能不可用，其余功能照常。',
 			libRootSave: '保存目录',
 			libRootSaved: '源码目录已保存。',
@@ -371,6 +389,24 @@ window.__ModuleLoader__.load({
 			libCats: '{count} categories',
 			libVersion: 'plugin v{version}',
 			libMissing: 'Reference library missing; matching and generation fall back to built-in templates.',
+			tabLibrary: 'Libraries',
+			libPane: 'Reference library',
+			pitPane: 'Pitfall library',
+			libPaneHint: 'The reference library shows how to write it: categories, real examples, shared patterns. Pick a category to load examples.',
+			pitPaneHint: 'The pitfall library shows how not to write it: real incidents with symptom, root cause and both versions. Its entries are fed into every generation prompt.',
+			libCategoryLoad: 'Loading…',
+			pitEmpty: 'No entries in this category yet.',
+			pitTotal: '{count} entries',
+			pitSymptom: 'Symptom',
+			pitRoot: 'Root cause',
+			pitWrong: 'Wrong',
+			pitRight: 'Right',
+			pitCheck: 'Self-check regex',
+			pitSeverityFatal: 'fatal',
+			pitSeverityHigh: 'high',
+			pitSeverityMedium: 'medium',
+			pitSeverityLow: 'low',
+			pitMissing: 'Pitfall library missing (library/pitfalls.json).',
 			libNotFound: 'Noname source not found: installing is unavailable, everything else works.',
 			libRootSave: 'Save path',
 			libRootSaved: 'Source path saved.',
@@ -755,6 +791,17 @@ window.__ModuleLoader__.load({
 .nn-cropperKey{flex:none;width:28px;font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary)}
 .nn-cropperVal{flex:none;min-width:40px;font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;text-align:right}
 .nn-range{flex:1;min-width:0;height:22px;margin:0;accent-color:var(--dsw-alias-brand-primary);cursor:pointer}
+.nn-libWrap{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start}
+@media (max-width:900px){.nn-libWrap{grid-template-columns:1fr}}
+.nn-libPane{display:flex;flex-direction:column;gap:8px;min-width:0}
+.nn-libHead{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.nn-libHint{font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.nn-pitCard{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border:.5px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
+.nn-pitCard[data-sev=fatal]{border-color:color-mix(in oklab,#e5484d 42%,var(--dsw-alias-border-l1))}
+.nn-pitHead{display:flex;flex-wrap:wrap;align-items:center;gap:6px;cursor:pointer}
+.nn-pitTitle{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.nn-pitText{font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-primary);white-space:pre-wrap}
+.nn-pitLabel{font-size:12.5px;color:var(--dsw-alias-label-secondary)}
 .nn-previewBox{display:flex;align-items:flex-end;gap:8px}
 .nn-previewCanvas{display:block;width:84px;height:112px;border:.5px solid var(--dsw-alias-border-l1);border-radius:6px;background:var(--dsw-alias-bg-layer-2)}
 .nn-skillCard{padding:8px 10px;border:.5px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-base)}
@@ -2955,6 +3002,15 @@ window.__ModuleLoader__.load({
 			const [data, setData] = React.useState(null);
 			const [notice, setNotice] = React.useState(null);
 			const [tab, setTab] = React.useState('make');
+			/** Which half of the library tab is on screen: reference or pitfalls. */
+			const [libPane, setLibPane] = React.useState('reference');
+			const [refCategory, setRefCategory] = React.useState('');
+			const [refExamples, setRefExamples] = React.useState([]);
+			const [refLoading, setRefLoading] = React.useState(false);
+			const [pitCategories, setPitCategories] = React.useState(null);
+			const [pitCategory, setPitCategory] = React.useState('');
+			const [pitEntries, setPitEntries] = React.useState([]);
+			const [pitOpen, setPitOpen] = React.useState('');
 			const [form, setForm] = React.useState(emptyForm);
 			const [portrait, setPortrait] = React.useState('');
 			const [portraitSource, setPortraitSource] = React.useState('');
@@ -3036,6 +3092,43 @@ window.__ModuleLoader__.load({
 					return null;
 				}
 			}, []);
+
+			/** Load the pitfall directory once, the first time the library tab opens. */
+			const loadPitfalls = React.useCallback(async () => {
+				if (pitCategories !== null) return pitCategories;
+				try {
+					const payload = await api('/pitfalls', { timeout: 20000, signal: abortRef.current.signal });
+					const list = asList(asMap(payload).categories);
+					setPitCategories(list);
+					return list;
+				} catch {
+					setPitCategories([]);
+					return [];
+				}
+			}, [pitCategories]);
+
+			const openRefCategory = async (id) => {
+				setRefCategory(id);
+				setRefLoading(true);
+				try {
+					const payload = await api(`/library?category=${encodeURIComponent(id)}&limit=3`, { timeout: 20000, signal: abortRef.current.signal });
+					setRefExamples(asList(asMap(payload).examples));
+				} catch {
+					setRefExamples([]);
+				} finally {
+					setRefLoading(false);
+				}
+			};
+
+			const openPitCategory = async (id) => {
+				setPitCategory(id);
+				try {
+					const payload = await api(`/pitfalls?category=${encodeURIComponent(id)}&limit=40`, { timeout: 20000, signal: abortRef.current.signal });
+					setPitEntries(asList(asMap(payload).entries));
+				} catch {
+					setPitEntries([]);
+				}
+			};
 
 			const stopPoll = React.useCallback(() => {
 				if (pollRef.current !== 0) {
@@ -3289,6 +3382,12 @@ window.__ModuleLoader__.load({
 				return () => clearInterval(timer);
 			}, [job]);
 
+			// The pitfall directory carries the category summaries, so it is fetched
+			// the first time that half of the library tab is opened.
+			React.useEffect(() => {
+				if (tab === 'libs' && libPane === 'pitfalls') void loadPitfalls();
+			}, [tab, libPane, loadPitfalls]);
+
 			// Leaving the page stops watching; it never aborts the generation job.
 			React.useEffect(
 				() => () => {
@@ -3319,6 +3418,9 @@ window.__ModuleLoader__.load({
 			/** The panel knows 16 categories even when the library predates `normal`. */
 			const categoryTotal = Math.max(CATEGORY_IDS.length, categoriesInfo.length);
 			const catCounts = categoryCounts(categoriesInfo);
+			const pitfallsInfo = asMap(data?.pitfalls);
+			const pitfallTotal = asNumber(pitfallsInfo.total, 0);
+			const pitfallCats = asList(pitfallsInfo.categories);
 			const pluginVersion = asText(data?.pluginVersion, '');
 			const model = asMap(data?.model);
 			/** Optimizing needs a real model: the Host never rewrites from a template. */
@@ -3827,6 +3929,7 @@ window.__ModuleLoader__.load({
 				tabButton('make', say('tabMake'), Number.isInteger(counts.working) ? counts.working : working.length),
 				tabButton('history', say('tabHistory'), Number.isInteger(counts.history) ? counts.history : history.length),
 				tabButton('favorite', say('tabFavorite'), Number.isInteger(counts.favorites) ? counts.favorites : favorites.length),
+				tabButton('libs', say('tabLibrary'), pitfallTotal),
 			);
 
 			const recordHandlers = {
@@ -3860,6 +3963,145 @@ window.__ModuleLoader__.load({
 				: div('nn-content', null, h(JobCard, { key: 'job', t: say, job, elapsed, onCancel: () => void cancelGenerate() }));
 
 			let body = null;
+			// Two libraries side by side: the reference shows how it is written, the
+			// pitfall library shows what breaks it. Both are read-only.
+			const severityKey = (value) => {
+				const name = String(value ?? '').toLowerCase();
+				if (name === 'fatal') return 'pitSeverityFatal';
+				if (name === 'high') return 'pitSeverityHigh';
+				if (name === 'low') return 'pitSeverityLow';
+				return 'pitSeverityMedium';
+			};
+			const severityTone = (value) => {
+				const name = String(value ?? '').toLowerCase();
+				if (name === 'fatal') return 'error';
+				if (name === 'high') return 'warn';
+				if (name === 'low') return null;
+				return 'brand';
+			};
+			const asCategory = (raw) => {
+				const entry = asMap(raw);
+				return { id: asText(entry.id, ''), name: asText(entry.name, asText(entry.id, '')), count: asNumber(entry.count, 0), summary: asText(entry.summary, '') };
+			};
+			const refCategories = categoriesInfo.map(asCategory).filter((entry) => entry.id !== '');
+			const pitCats = (pitCategories === null ? pitfallCats : pitCategories).map(asCategory).filter((entry) => entry.id !== '');
+			const refPane = div(
+				'nn-libPane',
+				null,
+				div(
+					'nn-card',
+					null,
+					div('nn-cardHead', null, h('h2', { className: 'nn-cardTitle' }, say('libPane')), span('nn-cardSub', null, say('libSkills', { count: libraryTotal }))),
+					div('nn-libHint', null, say('libPaneHint')),
+					div(
+						'nn-chips',
+						null,
+						...refCategories.map((entry) =>
+							btn(
+								'nn-chip',
+								{ key: `ref-${entry.id}`, 'aria-pressed': refCategory === entry.id, onClick: () => void openRefCategory(entry.id) },
+								`${entry.name} · ${entry.count}`,
+							),
+						),
+					),
+				),
+				refLoading
+					? div('nn-card', null, span('nn-hint', null, say('libCategoryLoad')))
+					: refExamples.length === 0
+						? null
+						: div(
+								'nn-card',
+								null,
+								...refExamples.map((raw, index) => {
+									const example = asMap(raw);
+									return div(
+										'nn-pitCard',
+										{ key: `ref-ex-${index}` },
+										div('nn-pitHead', null, span('nn-pitTitle', null, asText(example.name, ''))),
+										span('nn-pitText', null, asText(example.description, '')),
+										h('pre', { className: 'nn-code' }, asText(example.code, '')),
+									);
+								}),
+							),
+			);
+			const pitPane = div(
+				'nn-libPane',
+				null,
+				div(
+					'nn-card',
+					null,
+					div('nn-cardHead', null, h('h2', { className: 'nn-cardTitle' }, say('pitPane')), span('nn-cardSub', null, say('pitTotal', { count: pitfallTotal }))),
+					div('nn-libHint', null, say('pitPaneHint')),
+					pitCats.length === 0
+						? span('nn-hint', null, say('pitMissing'))
+						: div(
+								'nn-chips',
+								null,
+								...pitCats.map((entry) =>
+									btn(
+										'nn-chip',
+										{ key: `pit-${entry.id}`, 'aria-pressed': pitCategory === entry.id, onClick: () => void openPitCategory(entry.id) },
+										`${entry.name} · ${entry.count}`,
+									),
+								),
+							),
+				),
+				pitCategory === ''
+					? null
+					: div(
+							'nn-card',
+							null,
+							pitEntries.length === 0
+								? span('nn-hint', null, say('pitEmpty'))
+								: div(
+										'nn-libPane',
+										null,
+										...pitEntries.map((raw) => {
+											const entry = asMap(raw);
+											const id = asText(entry.id, '');
+											const open = pitOpen === id;
+											return div(
+												'nn-pitCard',
+												{ key: id, 'data-sev': asText(entry.severity, 'medium') },
+												div(
+													'nn-pitHead',
+													{ onClick: () => setPitOpen(open ? '' : id) },
+													span('nn-pitTitle', null, asText(entry.title, id)),
+													span('nn-tag', { 'data-tone': severityTone(entry.severity) ?? undefined }, say(severityKey(entry.severity))),
+													span('nn-tag', null, asText(entry.category, '')),
+												),
+												div('nn-pitText', null, `${say('pitSymptom')}：${asText(entry.symptom, '')}`),
+												open
+													? div(
+															null,
+															null,
+															div('nn-pitText', null, `${say('pitRoot')}：${asText(entry.rootCause, '')}`),
+															div('nn-pitLabel', null, say('pitWrong')),
+															h('pre', { className: 'nn-code' }, asText(entry.wrong, '')),
+															div('nn-pitLabel', null, say('pitRight')),
+															h('pre', { className: 'nn-code' }, asText(entry.right, '')),
+															asList(entry.check).length === 0
+																? null
+																: div('nn-pitLabel', null, `${say('pitCheck')}：${asList(entry.check).join('、')}`),
+														)
+													: null,
+											);
+										}),
+									),
+						),
+			);
+			const libraryBody = div(
+				'nn-block',
+				null,
+				jobStrip,
+				div(
+					'nn-libHead',
+					null,
+					btn('nn-chip', { 'aria-pressed': libPane === 'reference', onClick: () => setLibPane('reference') }, say('libPane')),
+					btn('nn-chip', { 'aria-pressed': libPane === 'pitfalls', onClick: () => void loadPitfalls() }, say('pitPane')),
+				),
+				div('nn-libWrap', null, libPane === 'reference' ? refPane : pitPane),
+			);
 			if (result !== null) {
 				body = div(
 					'nn-block',
@@ -3882,6 +4124,8 @@ window.__ModuleLoader__.load({
 						onNotice: setNotice,
 					}),
 				);
+			} else if (tab === 'libs') {
+				body = libraryBody;
 			} else if (tab === 'history' || tab === 'favorite') {
 				body = div(
 					'nn-block',

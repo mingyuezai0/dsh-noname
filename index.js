@@ -395,6 +395,197 @@ function loadLibrary(logger) {
 	return value;
 }
 
+/* ---------------------------------------------------------- pitfalls (易错库) */
+
+/** Cached mistake library and the mtime it was read at. */
+let pitfallsCache = null;
+
+/** @returns the mistake library, reloading when the file changed. */
+function loadPitfalls(logger) {
+	const file = join(BUNDLE_DIR, 'library', 'pitfalls.json');
+	let stamp = 0;
+	try {
+		stamp = statSync(file).mtimeMs;
+	} catch {
+		pitfallsCache = null;
+		return null;
+	}
+	if (pitfallsCache !== null && pitfallsCache.stamp === stamp) return pitfallsCache.value;
+	const value = readJson(file, logger);
+	if (value === null || !Array.isArray(value.categories) || !Array.isArray(value.entries)) {
+		pitfallsCache = null;
+		return null;
+	}
+	pitfallsCache = { stamp, value };
+	return value;
+}
+
+/** @returns a compact category directory for the panel. */
+function pitfallDirectory(pitfalls) {
+	if (pitfalls === null) return [];
+	return (pitfalls.categories ?? [])
+		.filter((entry) => entry !== null && typeof entry === 'object' && typeof entry.id === 'string')
+		.map((entry) => ({
+			id: entry.id,
+			name: String(entry.name ?? entry.id),
+			count: Number(entry.count) || 0,
+			summary: String(entry.summary ?? ''),
+		}));
+}
+
+/** @returns one pitfall as the panel renders it. */
+function pitfallView(entry) {
+	return {
+		id: String(entry.id ?? ''),
+		category: String(entry.category ?? ''),
+		title: String(entry.title ?? ''),
+		severity: String(entry.severity ?? 'medium'),
+		symptom: String(entry.symptom ?? ''),
+		rootCause: String(entry.rootCause ?? ''),
+		wrong: String(entry.wrong ?? ''),
+		right: String(entry.right ?? ''),
+		check: Array.isArray(entry.check) ? entry.check.map(String) : [],
+		tags: Array.isArray(entry.tags) ? entry.tags.map(String) : [],
+	};
+}
+
+/**
+ * Rank the mistakes that touch one skill description (or one piece of code).
+ *
+ * `code` is what makes this more than a keyword search: every pitfall carries
+ * the regex signatures its bug leaves behind, and a hit there outranks a mere
+ * wording match.
+ * @returns the matching entries, best first.
+ */
+function matchPitfalls(pitfalls, { description = '', code = '', limit = 6 } = {}) {
+	if (pitfalls === null) return [];
+	const text = String(description ?? '');
+	const wanted = bigrams(text);
+	const target = String(code ?? '');
+	// A description is a weak signal on its own; these hints say which half of the
+	// library it is talking about, so the right category outranks a lucky bigram.
+	const DOMAIN_HINTS = [
+		[/标记|addMark|marktext|数量|显示|图标/, 'mark'],
+		[/觉醒|juexing|狂澜|派生|开局/, 'character'],
+		[/弃牌堆|计数|统计|锦囊/, 'state'],
+		[/安装|追加|覆盖|逗号|拼接|分组|sort/, 'install'],
+		[/报错|崩溃|undefined|nullified|cardimage|图片/, 'api'],
+		[/截断|输出|范例|照抄|提示词/, 'prompt'],
+		[/动画|技能栏|弹窗/, 'animate'],
+	];
+	const hinted = new Set();
+	for (const [pattern, category] of DOMAIN_HINTS) if (pattern.test(text)) hinted.add(category);
+	const scored = [];
+	for (const raw of pitfalls.entries ?? []) {
+		if (raw === null || typeof raw !== 'object') continue;
+		const entry = pitfallView(raw);
+		let score = 0;
+		const haystack = `${entry.title} ${entry.tags.join(' ')} ${entry.symptom} ${entry.rootCause}`;
+		const grams = bigrams(haystack);
+		let shared = 0;
+		for (const gram of wanted) if (grams.has(gram)) shared += 1;
+		score += shared * 0.12;
+		for (const tag of entry.tags) {
+			if (tag !== '' && text.includes(tag)) score += 0.5;
+			if (tag !== '' && target.includes(tag)) score += 0.4;
+		}
+		for (const pattern of entry.check) {
+			if (pattern === '') continue;
+			try {
+				if (new RegExp(pattern).test(target)) score += 1.2;
+			} catch {
+				// A bad pattern only costs this entry its bonus.
+			}
+		}
+		if (hinted.has(entry.category)) score += 0.7;
+		if (score <= 0) continue;
+		scored.push({ ...entry, score: Math.round(score * 100) / 100 });
+	}
+	scored.sort((left, right) => right.score - left.score);
+	return scored.slice(0, clampInt(limit, 1, 20, 6));
+}
+
+/** @returns the pitfalls that touch every skill of one form, best first. */
+function pitfallsFor(pitfalls, form, code = '', limit = 6) {
+	if (pitfalls === null || pitfalls === undefined) return [];
+	const merged = [];
+	const seen = new Set();
+	for (const skill of form?.skills ?? []) {
+		const description = `${skill.name ?? ''} ${skill.description ?? ''} ${(skill.categories ?? []).join(' ')}`;
+		for (const entry of matchPitfalls(pitfalls, { description, code, limit: 8 })) {
+			if (seen.has(entry.id)) continue;
+			seen.add(entry.id);
+			merged.push(entry);
+		}
+	}
+	merged.sort((left, right) => right.score - left.score);
+	// A list of six entries from the same category is not a self-check: keep at
+	// most two per category so the model sees different kinds of breakage.
+	const perCategory = new Map();
+	const picked = [];
+	for (const entry of merged) {
+		const used = perCategory.get(entry.category) ?? 0;
+		if (used >= 2) continue;
+		perCategory.set(entry.category, used + 1);
+		picked.push(entry);
+		if (picked.length >= clampInt(limit, 1, 12, 6)) break;
+	}
+	return picked;
+}
+
+/** @returns the pitfalls whose regex signatures fire on this code. */
+function pitfallHits(code, pitfalls) {
+	if (pitfalls === null || typeof code !== 'string' || code === '') return [];
+	const hits = [];
+	for (const raw of pitfalls.entries ?? []) {
+		if (raw === null || typeof raw !== 'object') continue;
+		const entry = pitfallView(raw);
+		for (const pattern of entry.check) {
+			if (pattern === '') continue;
+			try {
+				if (new RegExp(pattern).test(code)) {
+					hits.push(entry);
+					break;
+				}
+			} catch {
+				// Ignore patterns the runtime cannot compile.
+			}
+		}
+	}
+	return hits;
+}
+
+/** @returns the compact prompt lines for a set of pitfalls. */
+function pitfallBriefs(entries, limit = 6) {
+	const brief = [];
+	const oneLine = (text, max) => {
+		const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+		return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+	};
+	const codeLine = (text, max, exclude = []) => {
+		const flat = String(text ?? '')
+			.split('\n')
+			.map((line) => line.trim())
+			.filter((line) => line !== '' && !line.startsWith('//') && !exclude.includes(line))
+			.slice(0, 2)
+			.join(' ');
+		return oneLine(flat, max);
+	};
+	for (const entry of (entries ?? []).slice(0, clampInt(limit, 1, 12, 6))) {
+		const view = pitfallView(entry);
+		// The shared header lines say nothing about the difference, so they are cut
+		// from the "right" side: the brief should show what actually changes.
+		const wrongLines = String(view.wrong ?? '')
+			.split('\n')
+			.map((line) => line.trim())
+			.filter((line) => line !== '');
+		brief.push(
+			`- 【${view.severity}｜${view.category}】${view.title}\n  症状：${oneLine(view.symptom, 90)}\n  别写：\`${codeLine(view.wrong, 120)}\`\n  应该：\`${codeLine(view.right, 150, wrongLines) || codeLine(view.right, 150)}\``,
+		);
+	}
+	return brief;
+}
+
 /** @returns a compact category directory for the panel. */
 function categoryDirectory(library) {
 	if (library === null) return [];
@@ -1092,7 +1283,7 @@ const CONVENTIONS = `无名杀（Noname / 三国杀开源引擎）自制武将�
 14. files 必须**五项齐全**：character.js、skill.js、translate.js、index.js、pinyin.js。index.js 与 pinyin.js 最容易被漏掉，务必给出。pinyin.js 的键是武将中文名，值是拼音数组。`;
 
 /** @returns the prompt asking the model for one pack; `compact` drops ceremony. */
-function buildPrompt(form, matches, snippets, compact = false) {
+function buildPrompt(form, matches, snippets, compact = false, pitfalls = []) {
 	const exampleBlocks = [];
 	const seen = new Set();
 	for (const item of matches) {
@@ -1101,6 +1292,7 @@ function buildPrompt(form, matches, snippets, compact = false) {
 		exampleBlocks.push(`### 范例：${item.name}（${item.pack} · 相似度 ${item.score}）\n描述：${item.description}\n\`\`\`js\n${item.code}\n\`\`\``);
 	}
 	const core = (snippets ?? []).slice(0, 6).map((entry) => `### 公共写法：${entry.title}\n\`\`\`js\n${entry.code}\n\`\`\``);
+	const traps = pitfallBriefs(pitfalls, compact ? 3 : 6);
 	const skillList = form.skills
 		.map(
 			(skill, position) =>
@@ -1126,6 +1318,9 @@ ${exampleBlocks.join('\n\n') || '（没有命中范例，按硬规范与公共�
 
 ## 公共写法
 ${core.join('\n\n')}
+
+## 易错清单（易错库按这些技能描述挑出来的真实事故，写完逐条自检）
+${traps.join('\n') || '（没有命中条目，仍按硬规范写）'}
 
 ## 输出要求
 只输出一个 JSON 对象，不要代码块围栏、不要解释：
@@ -1209,6 +1404,7 @@ function buildOptimizePrompt(form, source, files, matches, hint, options = {}) {
 		.slice(0, compressed ? 0 : 3)
 		.map((item) => `### 参考：${item.name}（${item.pack}）\n${item.description}\n\`\`\`js\n${item.code}\n\`\`\``);
 	const asked = String(hint ?? '').trim();
+	const traps = pitfallBriefs(options.pitfalls ?? [], compressed ? 3 : 6);
 	return `请优化下面这套已经存在的无名杀武将包。
 
 ## 武将信息（不要改动）
@@ -1232,6 +1428,9 @@ ${asked === '' ? '没有指定具体问题：请通读现有实现自查，修�
 ## 参考范例（真实引擎代码，仅供对照写法）
 ${examples.join('\n\n') || '（无）'}
 
+## 易错清单（易错库里与这套技能相关的事故，改完逐条自检）
+${traps.join('\n') || '（没有命中条目，仍按硬规范写）'}
+
 ## 输出要求
 只输出一个 JSON 对象，不要代码块围栏、不要解释：
 {
@@ -1248,13 +1447,17 @@ ${examples.join('\n\n') || '（无）'}
  * @returns how heavy the prompt of one run is, with a per-file breakdown, so
  *   the panel can show the context size and offer to compress it.
  */
-function measurePrompt({ kind, form, source, files, hint, compress, lib, matches, maxTokens }) {
+function measurePrompt({ kind, form, source, files, hint, compress, lib, matches, maxTokens, pitfalls }) {
 	const snippets = lib?.snippets?.core ?? [];
+	const traps = pitfalls ?? [];
 	const system = kind === 'optimize' ? OPTIMIZE_SYSTEM : CONVENTIONS;
 	const user =
 		kind === 'optimize'
-			? buildOptimizePrompt(form, source ?? {}, files ?? {}, compress ? [] : (matches ?? []).slice(0, 3), hint ?? '', { compressed: compress })
-			: buildPrompt(form, compress ? (matches ?? []).slice(0, 2) : (matches ?? []), compress ? [] : snippets, compress);
+			? buildOptimizePrompt(form, source ?? {}, files ?? {}, compress ? [] : (matches ?? []).slice(0, 3), hint ?? '', {
+					compressed: compress,
+					pitfalls: traps,
+				})
+			: buildPrompt(form, compress ? (matches ?? []).slice(0, 2) : (matches ?? []), compress ? [] : snippets, compress, traps);
 	const parts = [];
 	if (kind === 'optimize') {
 		for (const [name, text] of Object.entries(files ?? {})) {
@@ -1860,7 +2063,13 @@ async function generateFiles(ctx, form, matches, snippets, signal, route, overri
 				: compact
 					? `${override.user}\n\n再次强调：只输出一个 JSON 对象，不要解释、不要思考过程。`
 					: override.user
-			: buildPrompt(form, compact ? matches.slice(0, 2) : matches, compact ? snippets.slice(0, 3) : snippets, compact);
+			: buildPrompt(
+					form,
+					compact ? matches.slice(0, 2) : matches,
+					compact ? snippets.slice(0, 3) : snippets,
+					compact,
+					preferences.pitfalls ?? [],
+				);
 		const user = copyNote === '' ? base : `${base}\n\n## 上一轮被打回的原因\n${copyNote}`;
 		try {
 			const reply = await streamOnce(llm, route, { system, user, signal, maxTokens: budget.tokens });
@@ -3002,6 +3211,17 @@ async function autoPinyin(ctx, route, name, signal) {
 							skillsTotal: Number(lib.source?.skillsTotal ?? lib.index?.length ?? 0),
 							categories: categoryDirectory(lib),
 						},
+			// The mistake library sits next to the reference library: both feed the
+			// model, one teaches the shape, the other forbids the known breakage.
+			pitfalls: (() => {
+				const doc = loadPitfalls(ctx.logger);
+				if (doc === null) return { version: 0, total: 0, categories: [] };
+				return {
+					version: Number(doc.version) || 1,
+					total: (doc.entries ?? []).length,
+					categories: pitfallDirectory(doc),
+				};
+			})(),
 			model: route === null ? null : { ...route, label: String(route.model), maxTokens: budget.tokens, maxTokensSource: budget.source },
 			usage: (() => {
 				const total = loadUsage(ctx.logger);
@@ -3054,6 +3274,10 @@ async function autoPinyin(ctx, route, name, signal) {
 			unique.push(item);
 		}
 		if (report !== undefined) report('generating');
+		// The mistake library is the second half of the reference: examples show how
+		// it is written, pitfalls show what breaks it.
+		const pitfallLib = loadPitfalls(ctx.logger);
+		const pitfallMatches = pitfallsFor(pitfallLib, form);
 		const generated = await generateFiles(
 			ctx,
 			form,
@@ -3062,7 +3286,7 @@ async function autoPinyin(ctx, route, name, signal) {
 			signal,
 			effectiveRoute(),
 			null,
-			{ compress: options.compress === true },
+			{ compress: options.compress === true, pitfalls: pitfallMatches },
 		);
 		if (signal?.aborted) throw new ForgeError('生成已取消，没有写入任何文件');
 		if (!form.groupKnown) {
@@ -3116,6 +3340,7 @@ async function autoPinyin(ctx, route, name, signal) {
 				categories: [...new Set(form.skills.flatMap((skill) => skill.categories))],
 				matches: unique.slice(0, 8).map((item) => ({ id: item.id, name: item.name, pack: item.pack, score: item.score })),
 				notes: [...generated.notes, ...perSkillNotes],
+				pitfalls: pitfallMatches.map((entry) => ({ id: entry.id, title: entry.title, category: entry.category, severity: entry.severity })),
 				generator: generated.generator,
 			},
 			warnings: generated.warnings,
@@ -3266,6 +3491,9 @@ async function autoPinyin(ctx, route, name, signal) {
 		}
 		if (report !== undefined) report('optimizing');
 		const nextVersion = bumpVersion(source.version);
+		const pitfallLib = loadPitfalls(ctx.logger);
+		// The current code decides which mistakes are worth re-reading.
+		const pitfallMatches = pitfallsFor(pitfallLib, form, files['skill.js'] ?? '');
 		const override = {
 			system: OPTIMIZE_SYSTEM,
 			// The retry rebuilds the prompt from comment-stripped files and no
@@ -3280,11 +3508,12 @@ async function autoPinyin(ctx, route, name, signal) {
 					attempt >= CALL_ATTEMPTS - 1
 						? `${String(options.hint ?? '').trim()}\n（最后一次尝试：只输出 skill.js 这一个文件，不要输出别的文件，也不要解释）`
 						: options.hint ?? '',
-					{ compressed: compact },
+					{ compressed: compact, pitfalls: pitfallMatches },
 				),
 		};
 		const generated = await generateFiles(ctx, form, unique.slice(0, 4), lib?.snippets?.core ?? [], signal, effectiveRoute(), override, {
 			compress: options.compress === true,
+			pitfalls: pitfallMatches,
 		});
 		if (signal?.aborted) throw new ForgeError('优化已取消，没有写入任何文件');
 		const merged = {};
@@ -3365,6 +3594,7 @@ async function autoPinyin(ctx, route, name, signal) {
 				categories: [...new Set(form.skills.flatMap((skill) => skill.categories))],
 				matches: unique.slice(0, 8).map((item) => ({ id: item.id, name: item.name, pack: item.pack, score: item.score })),
 				notes: generated.notes,
+				pitfalls: pitfallMatches.map((entry) => ({ id: entry.id, title: entry.title, category: entry.category, severity: entry.severity })),
 				generator: generated.generator,
 			},
 			warnings,
@@ -3554,6 +3784,49 @@ async function autoPinyin(ctx, route, name, signal) {
 				});
 			}
 
+			if (action === 'pitfalls') {
+				if (method !== 'GET') return sendText(res, 405, 'method not allowed');
+				const doc = loadPitfalls(ctx.logger);
+				if (doc === null) return sendJson(res, 200, { ok: false, error: '易错库缺失（library/pitfalls.json）' });
+				const categories = pitfallDirectory(doc);
+				const id = url.searchParams.get('id');
+				if (id !== null) {
+					const entry = (doc.entries ?? []).find((candidate) => candidate?.id === id);
+					if (entry === undefined) return sendJson(res, 200, { ok: false, error: `没有条目 ${id}`, categories });
+					return sendJson(res, 200, { ok: true, categories, entry: pitfallView(entry) });
+				}
+				const category = url.searchParams.get('category');
+				const limit = clampInt(url.searchParams.get('limit'), 1, 60, 20);
+				if (category === null) {
+					return sendJson(res, 200, {
+						ok: true,
+						version: Number(doc.version) || 1,
+						total: (doc.entries ?? []).length,
+						categories,
+						entries: [],
+					});
+				}
+				const entries = (doc.entries ?? [])
+					.filter((entry) => entry?.category === category)
+					.slice(0, limit)
+					.map(pitfallView);
+				const directory = categories.find((entry) => entry.id === category);
+				return sendJson(res, 200, { ok: true, categories, category: directory ?? { id: category, name: category, count: entries.length, summary: '' }, entries });
+			}
+
+			if (action === 'pitfalls/match') {
+				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
+				const body = await readJsonBody(req);
+				const doc = loadPitfalls(ctx.logger);
+				if (doc === null) return sendJson(res, 200, { ok: false, error: '易错库缺失（library/pitfalls.json）' });
+				const matches = matchPitfalls(doc, {
+					description: String(body.description ?? body.text ?? ''),
+					code: String(body.code ?? ''),
+					limit: clampInt(body.limit, 1, 20, 6),
+				});
+				return sendJson(res, 200, { ok: true, matches });
+			}
+
 			if (action === 'match') {
 				if (method !== 'POST') return sendText(res, 405, 'method not allowed');
 				const body = await readJsonBody(req);
@@ -3583,6 +3856,7 @@ async function autoPinyin(ctx, route, name, signal) {
 				const body = await readJsonBody(req);
 				const compress = body.compress === true;
 				const lib = library();
+				const pitfallLib = loadPitfalls(ctx.logger);
 				const budget = await outputBudget(ctx.get('llm'), effectiveRoute());
 				if (typeof body.id === 'string' && body.id !== '') {
 					const source = workspace === null ? null : findRecord(workspace, body.id, ctx.logger);
@@ -3597,7 +3871,17 @@ async function autoPinyin(ctx, route, name, signal) {
 					}
 					return sendJson(res, 200, {
 						ok: true,
-						...measurePrompt({ kind: 'optimize', form, source, files, hint: body.hint, compress, lib, maxTokens: budget.tokens }),
+						...measurePrompt({
+							kind: 'optimize',
+							form,
+							source,
+							files,
+							hint: body.hint,
+							compress,
+							lib,
+							maxTokens: budget.tokens,
+							pitfalls: pitfallsFor(pitfallLib, form, files['skill.js'] ?? ''),
+						}),
 						maxTokensSource: budget.source,
 					});
 				}
@@ -3616,7 +3900,16 @@ async function autoPinyin(ctx, route, name, signal) {
 				}
 				return sendJson(res, 200, {
 					ok: true,
-					...measurePrompt({ kind: 'generate', form, files: synthesizeFiles(form).files, compress, lib, matches: unique.slice(0, 8), maxTokens: budget.tokens }),
+					...measurePrompt({
+						kind: 'generate',
+						form,
+						files: synthesizeFiles(form).files,
+						compress,
+						lib,
+						matches: unique.slice(0, 8),
+						maxTokens: budget.tokens,
+						pitfalls: pitfallsFor(pitfallLib, form),
+					}),
 					maxTokensSource: budget.source,
 				});
 			}
@@ -3836,6 +4129,7 @@ async function autoPinyin(ctx, route, name, signal) {
 	registerTools(ctx, {
 		state: () => statePayload(),		match: (description, categories, limit) => matchSkills(library(), description, categories, settings.nonameRoot, limit),
 		library: () => library(),
+		pitfalls: () => loadPitfalls(ctx.logger),
 		generate: runGenerate,
 		optimize: optimizeRecord,
 		install: installRecord,
@@ -3903,6 +4197,7 @@ function registerTools(ctx, handle) {
 				`记录：制作中 ${state.workspace.counts.working} / 历史 ${state.workspace.counts.history} / 收藏 ${state.workspace.counts.favorites}`,
 				`无名杀源码：${state.nonameRoot}（${state.nonameFound ? '可用' : '未找到'}）`,
 				`参考库：${state.library.skillsTotal} 个技能，${state.library.categories.length} 类`,
+				`易错库：${state.pitfalls?.total ?? 0} 条，${state.pitfalls?.categories?.length ?? 0} 类`,
 				`模型：${state.model === null ? '无（生成会走内置模板）' : `${state.model.provider}/${state.model.model}`}`,
 				`输出上限：${state.model === null ? '—' : `${state.model.maxTokens} tokens（${state.model.maxTokensSource === 'model' ? '模型声明的最大输出' : state.model.maxTokensSource === 'env' ? 'DSH_NONAME_MAX_TOKENS' : '插件默认'}）`}`,
 				'',
@@ -4029,6 +4324,89 @@ function registerTools(ctx, handle) {
 				'',
 				'时机矩阵：',
 				...(lib.matrix ?? []).map((row) => `- ${row.event}（${row.name}）：${row.count}`),
+			].join('\n');
+		},
+	});
+
+	register({
+		name: 'noname_forge_pitfalls',
+		description:
+			'查询无名杀「易错库」（与参考库并列）：列分类、看某类全部坑、取单条（症状/根因/正误写法/自检正则），或按技能描述与代码片段检索相关易错点。写技能或自查时先查这里。',
+		parameters: {
+			type: 'object',
+			properties: {
+				category: { type: 'string', description: '分类 id，如 event/mark/character/state/api/install/prompt/animate/data/verify' },
+				id: { type: 'string', description: '条目 id，取单条详情' },
+				description: { type: 'string', description: '技能描述或一段自然语言，用于检索相关易错点' },
+				code: { type: 'string', description: '待检查的代码片段：命中条目里的正则就说明可能踩了这个坑' },
+				limit: { type: 'number', description: '条数，默认 6' },
+			},
+			additionalProperties: false,
+		},
+		output: textOutput(),
+		async execute(args) {
+			const input = args !== null && typeof args === 'object' ? args : {};
+			const doc = handle.pitfalls();
+			if (doc === null) return '易错库缺失（library/pitfalls.json）。';
+			const categories = pitfallDirectory(doc);
+			if (typeof input.id === 'string' && input.id !== '') {
+				const entry = (doc.entries ?? []).find((candidate) => candidate?.id === input.id);
+				if (entry === undefined) return `没有条目 ${input.id}。可用条目：\n${(doc.entries ?? []).map((item) => `- ${item.id}（${item.title}）`).join('\n')}`;
+				const view = pitfallView(entry);
+				return [
+					`# ${view.title}（${view.id} · ${view.category} · ${view.severity}）`,
+					`症状：${view.symptom}`,
+					`根因：${view.rootCause}`,
+					'',
+					'## 错误写法',
+					`\`\`\`js\n${view.wrong}\n\`\`\``,
+					'## 正确写法',
+					`\`\`\`js\n${view.right}\n\`\`\``,
+					view.check.length > 0 ? `自检正则：${view.check.map((pattern) => `\`${pattern}\``).join('、')}` : '自检正则：（无，需人工看）',
+					view.tags.length > 0 ? `关键词：${view.tags.join(' / ')}` : '',
+				]
+					.filter((line) => line !== '')
+					.join('\n');
+			}
+			if (typeof input.category === 'string' && input.category !== '') {
+				const found = categories.find((entry) => entry.id === input.category);
+				if (found === undefined) {
+					return [`没有分类 ${input.category}。可用分类：`, ...categories.map((entry) => `- ${entry.id}（${entry.name}）${entry.count} 条`)].join('\n');
+				}
+				const entries = (doc.entries ?? []).filter((entry) => entry?.category === input.category).slice(0, clampInt(input.limit, 1, 60, 20));
+				return [
+					`# ${found.name}（${found.id}）共 ${found.count} 条`,
+					found.summary,
+					'',
+					...entries.map((entry) => {
+						const view = pitfallView(entry);
+						return `## ${view.title}（${view.id} · ${view.severity}）\n症状：${view.symptom}\n别写：\`${String(view.wrong).split('\n')[0]}\`\n应该：\`${String(view.right).split('\n')[0]}\``;
+					}),
+				].join('\n');
+			}
+			const description = typeof input.description === 'string' ? input.description : '';
+			const code = typeof input.code === 'string' ? input.code : '';
+			if (description !== '' || code !== '') {
+				const matches = matchPitfalls(doc, { description, code, limit: clampInt(input.limit, 1, 20, 6) });
+				if (matches.length === 0) return '没有命中条目：换个描述，或先用 category 浏览分类。';
+				return [
+					'命中的易错点（分数越高越相关）：',
+					...matches.map((entry) => {
+						const view = pitfallView(entry);
+						return [
+							`## ${view.title}（${view.id} · ${view.category} · ${view.severity} · ${entry.score}）`,
+							`症状：${view.symptom}`,
+							`别写：\`${String(view.wrong).split('\n')[0]}\``,
+							`应该：\`${String(view.right).split('\n')[0]}\``,
+						].join('\n');
+					}),
+				].join('\n');
+			}
+			return [
+				`易错库 v${doc.version ?? 1}：${(doc.entries ?? []).length} 条 / ${categories.length} 类。`,
+				...categories.map((entry) => `- ${entry.id}（${entry.name}）：${entry.count} 条 — ${entry.summary}`),
+				'',
+				'用法：传 description/code 检索；传 category 浏览；传 id 看详情。',
 			].join('\n');
 		},
 	});
@@ -4185,6 +4563,13 @@ export const __internal = {
 	synthesizeFiles,
 	synthesizeSkill,
 	matchSkills,
+	matchPitfalls,
+	pitfallHits,
+	pitfallBriefs,
+	pitfallDirectory,
+	pitfallView,
+	pitfallsFor,
+	loadPitfalls,
 	extractTopLevelEntry,
 	codeFromSource,
 	balances,

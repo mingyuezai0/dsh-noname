@@ -174,6 +174,44 @@ if (library === null) {
 	}
 }
 
+console.log('6.5) 易错库');
+const pitfalls = __internal.loadPitfalls();
+if (pitfalls === null) {
+	failures += 1;
+	console.log('  FAIL 易错库缺失（library/pitfalls.json）');
+} else {
+	const entries = pitfalls.entries ?? [];
+	const categories = __internal.pitfallDirectory(pitfalls);
+	check('易错库条目 >= 40', entries.length >= 40, String(entries.length));
+	check('易错库分类 >= 8', categories.length >= 8, categories.map((entry) => entry.id).join(','));
+	const bad = entries.filter(
+		(entry) =>
+			typeof entry.id !== 'string' ||
+			entry.id === '' ||
+			typeof entry.title !== 'string' ||
+			typeof entry.rootCause !== 'string' ||
+			typeof entry.right !== 'string' ||
+			!categories.some((category) => category.id === entry.category),
+	);
+	check('每条都有 id/标题/根因/正确写法且分类合法', bad.length === 0, bad.map((entry) => entry.id).join(','));
+	const counted = categories.reduce((sum, entry) => sum + entry.count, 0);
+	check('分类计数与条目数一致', counted === entries.length, `${counted}/${entries.length}`);
+	// 这些 id 是真实事故的记录，检索必须能命中它们
+	const cases = [
+		['锦囊进入弃牌堆时获得一个「策」', 'event-after-suffix'],
+		['觉醒后狂澜减伤', 'character-derivation-in-skills'],
+		['卡牌图片报错', 'api-cardimage-key'],
+	];
+	for (const [question, expected] of cases) {
+		const hits = __internal.matchPitfalls(pitfalls, { description: question, limit: 6 }).map((entry) => entry.id);
+		check(`「${question}」能检索到 ${expected}`, hits.includes(expected), hits.slice(0, 4).join(','));
+	}
+	const codeHits = __internal.pitfallHits('trigger.nullifiedTargets.add(player);', pitfalls).map((entry) => entry.id);
+	check('代码里的 nullifiedTargets 会被体检命中', codeHits.includes('api-nullified-targets'), codeHits.join(','));
+	const briefs = __internal.pitfallBriefs(__internal.matchPitfalls(pitfalls, { description: '锦囊进弃牌堆加标记' }), 3);
+	check('能生成给模型的易错清单', briefs.length > 0 && briefs[0].includes('症状'), String(briefs.length));
+}
+
 console.log('7) 立绘 data URL');
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const portrait = __internal.parseDataUrl(png);
