@@ -204,6 +204,8 @@ if (pitfalls === null) {
 		['技能 id 用 skill1、skill2 这种序号，同一个包第二个武将技能 id 会撞车', 'install-skill-id-collision'],
 		['装了第二个武将之后 translate 的分组名变成了后者，两条同名 key', 'install-pack-group-key'],
 		['一个武将有主公技，结果整套技能都被标成主公技了', 'character-zhu-per-skill'],
+		['战绝显示此模式下不可用，游戏里看不到这个技能', 'api-viewas-card-key'],
+		['主公技在游戏里完全看不到，非主公就不显示', 'api-zhu-skill-hidden'],
 	];
 	for (const [question, expected] of cases) {
 		const hits = __internal.matchPitfalls(pitfalls, { description: question, limit: 6 }).map((entry) => entry.id);
@@ -215,6 +217,8 @@ if (pitfalls === null) {
 	check('序号式技能 id 会被体检命中', sequentialIds.includes('install-skill-id-collision'), sequentialIds.join(','));
 	const zhuScope = __internal.pitfallHits('const isZhu = cats.includes("zhu") || form.isZhugong;', pitfalls).map((entry) => entry.id);
 	check('武将级 isZhugong 误判技能会被体检命中', zhuScope.includes('character-zhu-per-skill'), zhuScope.join(','));
+	const viewAsCard = __internal.pitfallHits('viewAs: { name: "duel" }', pitfalls).map((entry) => entry.id);
+	check('英文卡牌键 viewAs 会被体检命中', viewAsCard.includes('api-viewas-card-key'), viewAsCard.join(','));
 	const briefs = __internal.pitfallBriefs(__internal.matchPitfalls(pitfalls, { description: '锦囊进弃牌堆加标记' }), 3);
 	check('能生成给模型的易错清单', briefs.length > 0 && briefs[0].includes('症状'), String(briefs.length));
 }

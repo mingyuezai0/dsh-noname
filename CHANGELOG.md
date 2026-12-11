@@ -1,5 +1,36 @@
 # 更新日志
 
+## v1.5.4
+
+### 修复：战绝「此模式下不可用」、勤王不显示、立绘缺失
+
+三条都是真机上暴露的，根因各不相同：
+
+1. **战绝显示「此模式下不可用」** —— `viewAs: { name: "duel" }`。引擎 `loadCharacter` 里有
+   `if (!lib.card[info.viewAs.name]) { deleteSkill(...) }`，卡牌键对不上就把整条技能删掉、
+   描述改成「此模式下不可用」。**卡牌表用的是拼音键：决斗 `juedou`、杀 `sha`、闪 `shan`、
+   桃 `tao`、无懈可击 `wuxie`**。已改成 `juedou`，新增 `viewAsCardIssues()` 校验：
+   安装/生成时直接拦下不存在的卡牌键（有源码时读 `card/*.js` 的真实键表，无源码时退回英文名黑名单）。
+
+2. **勤王「直接没有」** —— 这不是 bug，是规则：`player.js` 在 addSkill 时过滤
+   `info.zhuSkill && !this.isZhu2()`，**主公技只有在该玩家是主公时才出现**。
+   `character.isZhugong` 只是「能进主公选将池」的标记，不等于这一局你是主公。
+   如果你希望某个技能人人都能用，就不要给它 `zhuSkill: true`。
+
+3. **立绘缺失** —— 记录里的 `portrait.png` 是 PNG，但安装只按 `.jpg` 命名；且上次修复脚本
+   直接调 `appendToExistingPack` 绕过了 `installRecord` 的写立绘段。现在按真实格式命名
+   （JPEG→`.jpg`，PNG→`.png`），同时额外写一份 `.jpg` 兼容引擎默认查找，`dist/image` 也同步。
+
+### 易错库 63 条
+
+新增 `api-viewas-card-key`（fatal）、`api-zhu-skill-hidden`（medium）、
+`install-portrait-ext`（medium），描述与代码两条路都能命中。
+
+### 本机数据
+
+刘谌已按完整安装流程重装：`viewAs` 改成 `juedou`、立绘写入 `image/character/` 与
+`dist/image/character/`（`.jpg` + `.png` 各一份）。
+
 ## v1.5.3
 
 ### 修复：主公技判定用了武将级标记

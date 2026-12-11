@@ -49,7 +49,7 @@
 
 ## 易错库（与参考库并列）
 
-`library/pitfalls.json`：把「谋荀攸」「谋张辽」「界刘谌」开发过程中真实踩过的坑按 **10 类 / 60 条**归纳，每条都带症状、根因、错误写法、正确写法与自检正则。
+`library/pitfalls.json`：把「谋荀攸」「谋张辽」「界刘谌」开发过程中真实踩过的坑按 **10 类 / 63 条**归纳，每条都带症状、根因、错误写法、正确写法与自检正则。
 
 | 分类 | 条数 | 典型事故 |
 | --- | --- | --- |
@@ -57,8 +57,8 @@
 | 标记与显示 | 7 | 标记必须由带 `marktext` 的技能持有；标记牌的字取自 `<id>_bg`；`mark: true` 才常显；数量要自己封顶 |
 | 角色技能表与派生 | 7 | 派生技（狂澜）写进 `character.skills` → 开局自带；武将必须登记 `characterSort`；主公技是技能级 `zhuSkill`，别拿武将级 `isZhugong` 判每个技能 |
 | 计数与状态 | 6 | 按弃牌堆总量计数必须记基线；逐张去重要打在牌上；重算式要幂等；觉醒只执行一次 |
-| 引擎 API 与字段 | 7 | 没有 `nullifiedTargets`；`cardimage` 必须是卡牌键；`index.js` 键名 `pinyin` 会崩 `loadCharacter`；`cost` 里用 `content` 才声明的 `skillId` 会 `ReferenceError` |
-| 安装与文件拼接 | 11 | 追加时补逗号、translate 一行一条、覆盖按 id 删旧、只改源码不改 `dist` 就永远看不到、浏览器要强刷、`characterSort` 只管分组、技能 id 不能序号化（同包必撞车）、追加安装要先查完全部冲突再写文件、`<包名>_default` 不能拼进目标包 |
+| 引擎 API 与字段 | 9 | 没有 `nullifiedTargets`；`cardimage` 必须是卡牌键；`viewAs` 的卡牌键是拼音（`juedou` 不是 `duel`，否则整条技能被删成「此模式下不可用」）；`index.js` 键名 `pinyin` 会崩 `loadCharacter`；`cost` 里用 `content` 才声明的 `skillId` 会 `ReferenceError`；主公技对非主公本来就不显示 |
+| 安装与文件拼接 | 12 | 追加时补逗号、translate 一行一条、覆盖按 id 删旧、只改源码不改 `dist` 就永远看不到、浏览器要强刷、`characterSort` 只管分组、技能 id 不能序号化（同包必撞车）、追加安装要先查完全部冲突再写文件、`<包名>_default` 不能拼进目标包、立绘要按真实格式命名（PNG 不能只写 .jpg） |
 | 提示词与模型输出 | 4 | 范例不能整段照抄、输出截断、只给部分文件时必须沿用上一版（用模板补齐会把技能冲成桩代码）、JSON 裸换行 |
 | 动画与展示 | 2 | 技能上的 `skillAnimation` 每次触发都播；`nopop` / `charlotte` 的区别 |
 | 卡牌与静态数据 | 2 | 图片键与卡牌键分离；`translate` 的 `_info` / `_bg` 成对出现 |

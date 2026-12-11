@@ -1939,6 +1939,10 @@ function inspectFile(name, text, form) {
 		if (scope.length > 0) {
 			return `${scope.join('、')} 的 cost 里用到了只在 content 里声明的 skillId（运行时 ReferenceError: skillId is not defined），请改用字符串字面量或在该函数里自行声明`;
 		}
+		const wrongCards = viewAsCardIssues(text, form.nonameRoot);
+		if (wrongCards.length > 0) {
+			return `viewAs 用了不存在的卡牌键 ${[...new Set(wrongCards.map((item) => item.card))].join('、')}（引擎会 deleteSkill 掉整个技能，游戏里显示「此模式下不可用」）；卡牌键是拼音：决斗 juedou / 杀 sha / 闪 shan / 桃 tao / 无懈可击 wuxie`;
+		}
 	}
 	if (name === 'translate.js') {
 		if (!text.includes(form.characterId)) return `缺少武将名 ${form.characterId}（游戏里会显示成裸 id）`;
@@ -1969,6 +1973,65 @@ function inspectFile(name, text, form) {
 		if (form.pinyin.length > 0 && !/\[\s*["'`]/.test(text)) return 'pinyin.js 的读音是空数组';
 	}
 	return null;
+}
+
+/**
+ * 找出 `viewAs: { name: "xxx" }` 里用了不存在卡牌键的技能。
+ *
+ * 引擎的 loadCharacter 会检查 `lib.card[info.viewAs.name]`；键名不对就整条技能
+ * 被 deleteSkill 掉，游戏里显示「此模式下不可用」。典型错法：决斗写成 `duel`，
+ * 而卡牌表里的键是 `juedou`（杀是 `sha`、闪是 `shan`、桃是 `tao`）。
+ * @returns 形如 `{ skill, card }` 的数组，空数组表示没问题。
+ */
+function viewAsCardIssues(text, nonameRoot) {
+	const source = String(text ?? '');
+	const found = [...source.matchAll(/viewAs:\s*\{\s*name:\s*["']([^"']+)["']/g)];
+	if (found.length === 0) return [];
+	// 卡牌键随引擎走：源码里读 card/*.js 的键名。
+	const known = new Set(knownCardKeys(nonameRoot));
+	const out = [];
+	for (const match of found) {
+		const card = match[1];
+		if (known.size > 0) {
+			if (!known.has(card)) out.push({ card, skill: '' });
+			continue;
+		}
+		// 读不到卡牌表（例如无模型的模板路径）时，只拦最容易写错的英文名。
+		// 正确键都是拼音：决斗 juedou / 杀 sha / 闪 shan / 桃 tao / 无懈可击 wuxie。
+		if (/^(duel|dodge|peach|negate|slash|nullify|nuke|dismantle)$/.test(card)) {
+			out.push({ card, skill: '' });
+		}
+	}
+	return out;
+}
+
+/** @returns the card keys the checkout's card packs define, or [] when unreadable. */
+function knownCardKeys(nonameRoot) {
+	if (typeof nonameRoot !== 'string' || nonameRoot === '') return [];
+	const dir = join(nonameRoot, 'apps', 'core', 'card');
+	if (!existsSync(dir)) return [];
+	const keys = new Set();
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
+		let text = '';
+		try {
+			text = readFileSync(join(dir, entry.name), 'utf8');
+		} catch {
+			continue;
+		}
+		// 卡牌包长这样：`export default { name, card: { juedou: {...} } }`。
+		// 找到 `card: {` 后取它自己那一层花括号，键就在这一层。
+		const head = /\n\tcard:\s*\{/.exec(text);
+		if (head === null) continue;
+		const open = head.index + head[0].length - 1;
+		const end = matchingBrace(text, open);
+		if (end === -1) continue;
+		for (const chunk of splitObjectEntries(text.slice(open + 1, end))) {
+			const key = entryKey(chunk);
+			if (key !== '') keys.add(key);
+		}
+	}
+	return [...keys];
 }
 
 /**
@@ -3670,22 +3733,31 @@ async function autoPinyin(ctx, route, name, signal) {
 			mkdirSync(imageDir, { recursive: true });
 			// The served copy under dist/image is a separate file, not a link.
 			const distImageDir = join(settings.nonameRoot, 'dist', 'image', 'character');
+			// 引擎按 `<角色id>.jpg` 找立绘，但记录里的 portrait.png 可能真的是 PNG
+			// （面板裁剪导出 PNG，只有走 install 的 portraitJpeg 才是 JPEG）。
+			// 直接写 PNG 字节到 .jpg 文件名浏览器多半还能显示，但更稳的是按真实格式命名：
+			// 有 JPEG 就写 .jpg，只有 PNG 就写 .png，两个都写一份兼容。
+			const ext = (buffer) => (buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 ? 'jpg' : 'png');
 			const writePortrait = (buffer) => {
-				writeFileSync(join(imageDir, `${characterId}.jpg`), buffer);
+				const name = `${characterId}.${ext(buffer)}`;
+				writeFileSync(join(imageDir, name), buffer);
+				// .jpg 是引擎默认查找的名字，同字节再放一份，避免找不到图。
+				if (name !== `${characterId}.jpg`) writeFileSync(join(imageDir, `${characterId}.jpg`), buffer);
 				if (existsSync(join(settings.nonameRoot, 'dist', 'image'))) {
 					mkdirSync(distImageDir, { recursive: true });
-					writeFileSync(join(distImageDir, `${characterId}.jpg`), buffer);
-					return true;
+					writeFileSync(join(distImageDir, name), buffer);
+					if (name !== `${characterId}.jpg`) writeFileSync(join(distImageDir, `${characterId}.jpg`), buffer);
+					return name;
 				}
-				return false;
+				return name;
 			};
 			if (jpeg !== null) {
 				// The panel converted the crop to JPEG, which is what the engine expects.
 				const alsoBuilt = writePortrait(parseDataUrl(jpeg).buffer);
-				steps.push(`已写入 image/character/${characterId}.jpg（面板转换的 JPEG${alsoBuilt ? '，dist/image 也同步了' : ''}）`);
+				steps.push(`已写入 image/character/${alsoBuilt}（面板转换的 JPEG，dist/image 也同步了）`);
 			} else if (isFile(portrait)) {
-				const alsoBuilt = writePortrait(readFileSync(portrait));
-				steps.push(`已写入 image/character/${characterId}.jpg${alsoBuilt ? '，dist/image 也同步了' : ''}`);
+				const written = writePortrait(readFileSync(portrait));
+				steps.push(`已写入 image/character/${written}（记录里的 portrait.png${existsSync(join(settings.nonameRoot, 'dist', 'image')) ? '，dist/image 也同步了' : ''}）`);
 			}
 		}
 		steps.push(`${pack} 包本来就已登记，无需改 package.js`);
@@ -3812,7 +3884,7 @@ async function autoPinyin(ctx, route, name, signal) {
 		// holder stays defined-but-unattached and the marks never render.
 		const allSkillIds = [...new Set([...form.skills.map((skill) => skill.id), ...knownSkillIds])];
 		merged['character.js'] = attachSkills(merged['character.js'] ?? '', allSkillIds);
-		const reason = inspectFile('skill.js', merged['skill.js'], form);
+		const reason = inspectFile('skill.js', merged['skill.js'], { ...form, nonameRoot: settings.nonameRoot });
 		if (reason !== null) throw new ForgeError(`优化结果没通过校验：${reason}`);
 		const id = newRecordId();
 		const status = source.status === 'favorite' ? 'favorite' : 'history';
@@ -4891,6 +4963,8 @@ export const __internal = {
 	measurePrompt,
 	entryKey,
 	costScopeIssues,
+	viewAsCardIssues,
+	knownCardKeys,
 	appendThinking,
 	capThinking,
 	removeObjectEntries,
