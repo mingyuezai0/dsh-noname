@@ -534,6 +534,47 @@ const ENTRIES = [
 		tags: ['桩', 'stub', 'cost', 'content', '验证', '安装前'],
 	},
 	{
+		id: 'install-skill-id-collision',
+		category: 'install',
+		title: '技能 id 用 skill1/skill2 这种序号，同包装第二个武将必撞车',
+		severity: 'fatal',
+		symptom:
+			'第二个武将安装失败：「包里已经有技能 mingyue_skill1，先删掉旧的再装」；更糟的是角色已经写进 character.js，技能却没进去，游戏里那个武将是坏的空壳。',
+		rootCause:
+			'中文技能名过 idSafe 会被过滤成空串，于是兜底成 skill1/skill2 —— 这个兜底只看「本套里不重复」，不看「整个包里是否已有」。同一个包被多个武将共用，序号必然复用。',
+		wrong: 'const slug = idSafe(skill.name) || `skill${position + 1}`;\nreturn `${pack}_${slug}`;  // → mingyue_skill1',
+		right:
+			'// id 必须带武将身份，绝不退回序号：\nconst owner = charSlug || `g${hashCode(name)}`;\nconst tail = idSafe(skill.pinyin?.join("")) || idSafe(skill.name) || `sk${hashCode(skill.name)}`;\nreturn `${pack}_${owner}_${tail}`;  // → mingyue_liuchen_qinwang',
+		check: ['`\\$\\{pack\\}_\\$\\{?(?:name|slug)\\}?`', 'skill\\$\\{position \\+ 1\\}'],
+		tags: ['技能 id', 'skill1', 'id 撞车', '安装', '重名', '命名'],
+	},
+	{
+		id: 'install-append-atomic',
+		category: 'install',
+		title: '追加安装要先查完全部冲突再写文件，否则会留下半装的坏武将',
+		severity: 'fatal',
+		symptom: '安装报错说技能重名，但游戏里已经多出这个武将，点进去技能是空的。',
+		rootCause:
+			'先把 character.js 写下去、再检查 skill.js 有没有同名 id；抛错时不回滚已经写过的文件，于是角色进了包、技能没进。',
+		wrong: 'write("character.js", ...);\nfor (const id of skillIds) if (skillText.includes(id + ":")) throw new Error(...);',
+		right: '// 所有会失败的检查放在最前面，一次都不写文件\ntryCheckCharacter();\ntryCheckSkills();\nwriteAll();  // 或者写完全部再逐个校验、失败整体还原',
+		check: ['包里已经有技能'],
+		tags: ['安装', '原子性', '回滚', '半装', 'character.js'],
+	},
+	{
+		id: 'install-pack-group-key',
+		category: 'install',
+		title: '分组名 <包名>_default 是每包一个，记录那一份不能拼进目标包',
+		severity: 'high',
+		symptom: '同一个包装了第二个武将后，分组名变成最后安装那个武将的名字；translate 里出现两条同名 key。',
+		rootCause:
+			'每条记录都会把「张三组」这类分组名写进自己的 translate.js；追加时逐行拼进目标包，就变成 duplicate key，JS 里后一个静默覆盖前一个。',
+		wrong: '// 记录里带 mingyue_default: "张辽组"，也照样拼进目标包',
+		right: '// 追加 translate 时跳过 <目标包名>_default：\nif (new RegExp(`^["\\\']?${pack}_default["\\\']?\\\\s*:`).test(line)) continue;\n// 分组名交给 ensureSortEntry 按包统一维护',
+		check: ['_default:\\s*[\'"][^\'"]+组'],
+		tags: ['translate', '分组名', 'default', 'duplicate key', '安装'],
+	},
+	{
 		id: 'install-pack-exists',
 		category: 'install',
 		title: '指定装进某个包，得先确认这个包真的存在',

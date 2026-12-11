@@ -1,5 +1,34 @@
 # 更新日志
 
+## v1.5.2
+
+### 修复：「界刘谌」安装失败（技能 id 撞车）
+
+根因是两处缺陷叠加，都是这次真机装第二个武将时暴露的：
+
+1. **技能 id 用序号兜底**。中文技能名过 `idSafe` 会被过滤成空串，旧逻辑兜底成 `skill1/skill2`，于是同一个包（`mingyue`）里：
+   - 张辽「突袭」「夺锐」→ `mingyue_skill1`、`mingyue_skill2`
+   - 刘谌「勤王」「战绝」「死志」→ 又是 `mingyue_skill1`、`mingyue_skill2`、`mingyue_skill3`
+   装刘谌时报「包里已经有技能 mingyue_skill1」。
+
+   现在技能 id 一律写成 `<包名>_<武将拼音>_<技能拼音>`（`mingyue_liuchen_qinwang`），中文转不出英文时用名字哈希兜底，**绝不退回序号**。`normalizeForm` 也接受单条技能的 `pinyin` 字段，让 id 保持可读。
+
+2. **追加安装不原子**。旧顺序是先写 `character.js`、再检查技能 id 冲突；抛错时不回滚，于是角色进了包、技能没进——那个武将在游戏里是空壳。现在所有会失败的检查都在写文件之前做完，报错信息也点明「可能是双方技能 id 撞车」。
+
+3. **分组名重复**。每条记录都会把自己的 `<包名>_default: "XX组"` 写进 translate，追加时逐行拼进目标包就成了 duplicate key，后一个静默覆盖前一个（分组名会变成最后安装那个武将）。现在追加 translate/pinyin 时只跳过 `<目标包名>_default`，并且同名 key 先删再写，重复安装不会累积。
+
+### 数据修复（本机）
+
+明月扩展里的张辽、刘谌已按新方案重建技能 id 并重新安装；`translate.js` 里重复的 `mingyue_default` 合并为一条「明月组」；`dist/character/mingyue.js` 同步。
+
+### 易错库 59 条
+
+新增三条（都可按描述与代码命中）：`install-skill-id-collision`（fatal）、`install-append-atomic`（fatal）、`install-pack-group-key`（high）。
+
+### 提示词
+
+`CONVENTIONS` 新增第 15 条：技能 id 必须全局独特，明确禁止 `skill1`/`skill2` 这类序号命名，并给出 `<包名>_<武将拼音>_<技能拼音>` 的正确写法与示例。
+
 ## v1.5.1
 
 ### 面板细节调整

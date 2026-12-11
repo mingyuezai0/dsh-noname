@@ -201,6 +201,8 @@ if (pitfalls === null) {
 		['锦囊进入弃牌堆时获得一个「策」', 'event-after-suffix'],
 		['觉醒后狂澜减伤', 'character-derivation-in-skills'],
 		['卡牌图片报错', 'api-cardimage-key'],
+		['技能 id 用 skill1、skill2 这种序号，同一个包第二个武将技能 id 会撞车', 'install-skill-id-collision'],
+		['装了第二个武将之后 translate 的分组名变成了后者，两条同名 key', 'install-pack-group-key'],
 	];
 	for (const [question, expected] of cases) {
 		const hits = __internal.matchPitfalls(pitfalls, { description: question, limit: 6 }).map((entry) => entry.id);
@@ -208,6 +210,8 @@ if (pitfalls === null) {
 	}
 	const codeHits = __internal.pitfallHits('trigger.nullifiedTargets.add(player);', pitfalls).map((entry) => entry.id);
 	check('代码里的 nullifiedTargets 会被体检命中', codeHits.includes('api-nullified-targets'), codeHits.join(','));
+	const sequentialIds = __internal.pitfallHits('const slug = idSafe(name) || `skill${position + 1}`;', pitfalls).map((entry) => entry.id);
+	check('序号式技能 id 会被体检命中', sequentialIds.includes('install-skill-id-collision'), sequentialIds.join(','));
 	const briefs = __internal.pitfallBriefs(__internal.matchPitfalls(pitfalls, { description: '锦囊进弃牌堆加标记' }), 3);
 	check('能生成给模型的易错清单', briefs.length > 0 && briefs[0].includes('症状'), String(briefs.length));
 }

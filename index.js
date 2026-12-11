@@ -869,6 +869,8 @@ function normalizeForm(raw) {
 			.filter((id, at, all) => all.indexOf(id) === at);
 		skills.push({
 			name: String(entry.name ?? '').trim(),
+			// 面板或调用方可以给单条技能拼音；技能 id 用它来保持可读（勤王 → qinwang）。
+			pinyin: Array.isArray(entry.pinyin) ? entry.pinyin.map((part) => idSafe(part)).filter((part) => part !== '') : [],
 			description,
 			categories,
 			audio: Number.isFinite(Number(entry.audio)) ? Number(entry.audio) : 0,
@@ -933,12 +935,18 @@ function normalizeForm(raw) {
 		portraitDataUrl: typeof input.portraitDataUrl === 'string' ? input.portraitDataUrl : '',
 	};
 	form.characterId = `${pack}_${charSlug}`.slice(0, 60);
+	// 技能 id 必须在整个包里唯一，不能只看「这一套里不重复」。
+	// 中文技能名经 idSafe 会变成空串，旧逻辑兜底成 skill1/skill2，于是同一个包
+	// 里两个武将必然撞车（张辽的 mingyue_skill1 撞掉了刘谌的 mingyue_skill1）。
+	// 现在一律带上角色拼音：优先用技能自己的拼音（面板/生成前会补），
+	// 没有拼音时退到名字哈希 —— 仍然可读、仍然唯一，绝不会退回序号。
+	const owner = charSlug.slice(0, 16) || `g${hashCode(name)}`;
 	form.skills = form.skills.map((skill, position) => {
 		const base = skill.name === '' ? `${form.name}技${position + 1}` : skill.name;
-		// Chinese names have no ASCII form, so fall back to a stable per-pack id.
-		const slug = idSafe(base).slice(0, 24);
-		const name = slug === '' ? `skill${position + 1}` : slug;
-		return { ...skill, name: base, id: `${pack}_${name}`.slice(0, 48) };
+		const spoken = Array.isArray(skill.pinyin) ? idSafe(skill.pinyin.join('')) : '';
+		const slug = (spoken || idSafe(base)).slice(0, 16);
+		const tail = slug === '' ? `sk${hashCode(base)}` : slug;
+		return { ...skill, name: base, id: `${pack}_${owner}_${tail}`.slice(0, 48) };
 	});
 	const seen = new Set();
 	for (const skill of form.skills) {
@@ -1303,7 +1311,8 @@ const CONVENTIONS = `无名杀（Noname / 三国杀开源引擎）自制武将�
 12. **附加效果写进 \`subSkill\`**，不要作为独立技能挂到角色技能表里（\`character.js\` 的 skills），否则游戏技能栏会多出一行同名技能。例：\`dnmvp4b_skill2.subSkill.null = { trigger: { target: "useCardToBefore" }, ... }\`。
 12. **参考范例只是参考，不能整段照抄**：范例用来学结构和 API 用法，具体逻辑必须按「技能描述」自己写。只有描述几乎一致、或只差数值（张数、体力、次数）时才可以沿用范例，其余情况照抄会被判为不合格并要求重写。
 13. **触发名 ≠ 事件名**：\`trigger: { global: "cardsDiscardAfter" }\` 触发时 \`event.name\` 是 \`"cardsDiscard"\`（\`loseAfter\` 是 \`"lose"\`，\`useCardAfter\` 是 \`"useCard"\`）；判断事件名要用事件名，取牌用 \`event.getd?.() ?? event.cards\`。
-14. files 必须**五项齐全**：character.js、skill.js、translate.js、index.js、pinyin.js。index.js 与 pinyin.js 最容易被漏掉，务必给出。pinyin.js 的键是武将中文名，值是拼音数组。`;
+14. files 必须**五项齐全**：character.js、skill.js、translate.js、index.js、pinyin.js。index.js 与 pinyin.js 最容易被漏掉，务必给出。pinyin.js 的键是武将中文名，值是拼音数组。
+15. **技能 id 必须全局独特，绝不能出现 \`skill1\`、\`skill2\`、\`skill3\` 这种序号式命名**：同一个包（\`character.js\` 里同一个包目录）会被多个武将共用，序号式命名必然与别人的技能撞车，撞了就是「包里已经有技能 xxx，先删掉旧的再装」。id 一律写成 \`<包名>_<武将拼音>_<技能拼音或语义英文>\`，例如 \`mingyue_liuchen_qinwang\`、\`mingyue_liuchen_zhanjue\`；中文名转不出英文碎片时用含义相近的英文（勤王 qinwang / 战绝 zhanjue / 死志 sizhi），不要退回序号。角色 id、技能 id 都要能一眼看出属于哪个武将。`;
 
 /** @returns the prompt asking the model for one pack; `compact` drops ceremony. */
 function buildPrompt(form, matches, snippets, compact = false, pitfalls = []) {
@@ -1358,7 +1367,7 @@ ${traps.join('\n') || '（没有命中条目，仍按硬规范写）'}
   "notes": ["技能1 判为锁定触发技，模仿了 xxx 的 damageEnd 结构", "..."],
   "warnings": ["不确定的地方"]
 }
-每个文件都是可直接落盘的 ESM 源码：character.js 用 default export 角色表；skill.js 用 default export 技能表；translate.js 用 default export 文案表；pinyin.js 用 default export 拼音表；index.js 用 game.import 注册。技能 id 必须严格使用上面给定的 id。${
+每个文件都是可直接落盘的 ESM 源码：character.js 用 default export 角色表；skill.js 用 default export 技能表；translate.js 用 default export 文案表；pinyin.js 用 default export 拼音表；index.js 用 game.import 注册。技能 id 必须严格使用上面给定的 id（它们已经是「包名_武将拼音_技能」形式，保证同包内不撞车）；不要自己改回 skill1/skill2 这类序号命名。${
 		compact ? '\n\n（上一次回复被截断或为空：这次只要一个 JSON 对象，不要解释、不要复述题目、不要在文件里写长注释。）' : ''
 	}`;
 }
@@ -2586,6 +2595,10 @@ function recordEntries(record, files) {
 			if (trimmed === '') continue;
 			// The pack name key would clash with the host pack's own key.
 			if (trimmed.startsWith(`${record.ids?.pack}:`)) continue;
+			// 分组名（<包名>_default）是「每个包一个」的，记录自己那一份绝不能追加：
+			// 张辽的记录写「张辽组」、刘谌的记录写「刘谌组」，两个都拼进同一个包
+			// 就变成重复 key，后一个把前一个覆盖掉，玩家看到的分组名就乱了。
+			if (new RegExp(`^['"]?${record.ids?.pack}_default['"]?\\s*:`).test(trimmed)) continue;
 			// Every line must end with a comma: the last entry of a generated
 			// file does not, and a multi-line splice would then be invalid.
 			translateLines.push(trimmed.endsWith(',') ? trimmed : `${trimmed},`);
@@ -2733,40 +2746,50 @@ function appendToExistingPack(nonameRoot, packId, record, files, logger, options
 	const characterFile = join(dir, 'character.js');
 	const characterText = readFileSync(characterFile, 'utf8');
 	const characterId = String(record.ids?.character ?? '');
+	// 先把所有会失败的检查全部做完，再动手写文件。
+	// 旧顺序是先写 character.js 才发现技能 id 撞车，抛错后没有回滚，
+	// 结果角色被登记进包里、技能却不存在 —— 游戏里那个武将是坏的。
+	const skillFile = join(dir, 'skill.js');
+	const skillIds = (record.ids?.skills ?? []).map(String).filter((id) => id !== '');
 	if (!overwrite && characterText.includes(`${characterId}:`)) throw new ForgeError(`包里已经有 ${characterId}，先删掉旧的再装`);
+	if (entries.skills.length > 0) {
+		if (!isFile(skillFile)) throw new ForgeError(`包里没有 skill.js，无法追加技能`);
+		if (!overwrite) {
+			const existing = readFileSync(skillFile, 'utf8');
+			const clashes = skillIds.filter((id) => existing.includes(`${id}:`));
+			if (clashes.length > 0) {
+				throw new ForgeError(
+					`包里已经有技能 ${clashes.join('、')}，先删掉旧的再装（若是别的武将占了同 id，说明双方技能 id 撞车了）`,
+				);
+			}
+		}
+	}
 	write(
 		'character.js',
 		mergeEntries(characterText, characterText, [characterId], asEntry(entries.characterBody)),
 		overwrite ? '已覆盖到' : '已追加到',
 	);
-	const skillFile = join(dir, 'skill.js');
 	if (entries.skills.length > 0) {
-		if (!isFile(skillFile)) throw new ForgeError(`包里没有 skill.js，无法追加技能`);
 		const skillText = readFileSync(skillFile, 'utf8');
-		const skillIds = (record.ids?.skills ?? []).map(String).filter((id) => id !== '');
-		if (!overwrite) {
-			for (const id of skillIds) {
-				if (skillText.includes(`${id}:`)) throw new ForgeError(`包里已经有技能 ${id}，先删掉旧的再装`);
-			}
-		}
 		const skillBlock = entries.skills.map(asEntry).filter((item) => item !== '').join('\n');
 		write('skill.js', mergeEntries(skillText, skillText, skillIds, skillBlock), overwrite ? '已覆盖到' : '已追加到');
 	}
 	const translateFile = join(dir, 'translate.js');
 	if (isFile(translateFile) && entries.translateLines.length > 0) {
 		const translateText = readFileSync(translateFile, 'utf8');
+		// 已有的 key 一律先删再写：追加模式下重复 key 会静默覆盖，
+		// 这是「同一个包装第二个武将就把分组名/文案搞乱」的根源。
 		const translateKeys = entries.translateLines.map(entryKey).filter((key) => key !== '');
-		write(
-			'translate.js',
-			mergeEntries(translateText, translateText, translateKeys, entries.translateLines.join('\n')),
-			overwrite ? '已覆盖到' : '已追加到',
-		);
+		const stripped = removeObjectEntries(translateText, translateKeys).text;
+		write('translate.js', addObjectEntries(stripped, entries.translateLines.join('\n'), entryIndent(translateText)), overwrite ? '已覆盖到' : '已追加到');
 	}
 	const pinyinFile = join(dir, 'pinyin.js');
 	if (isFile(pinyinFile) && entries.pinyinLines.length > 0) {
 		const pinyinText = readFileSync(pinyinFile, 'utf8');
+		// 拼音同理：同名 key 只保留一份。
 		const pinyinKeys = entries.pinyinLines.map(entryKey).filter((key) => key !== '');
-		write('pinyin.js', mergeEntries(pinyinText, pinyinText, pinyinKeys, entries.pinyinLines.join('\n')), overwrite ? '已覆盖到' : '已追加到');
+		const stripped = removeObjectEntries(pinyinText, pinyinKeys).text;
+		write('pinyin.js', addObjectEntries(stripped, entries.pinyinLines.join('\n'), entryIndent(pinyinText)), overwrite ? '已覆盖到' : '已追加到');
 	}
 	// A pack whose index.js returns `pinyin` (singular) never boots, because
 	// loadCharacter walks the returned keys and reads an undefined lib table.

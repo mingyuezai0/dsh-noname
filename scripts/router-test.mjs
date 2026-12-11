@@ -397,9 +397,15 @@ try {
 	const diyCharacter = readFileSync(join(diyDir, 'character.js'), 'utf8');
 	const diySkill = readFileSync(join(diyDir, 'skill.js'), 'utf8');
 	const diyTranslate = readFileSync(join(diyDir, 'translate.js'), 'utf8');
+	// 技能 id 现在是「包名_武将拼音_技能拼音」，不再是序号式。
+	const diyOwnSkill = (() => {
+		const keys = [...diySkill.matchAll(/^\t([A-Za-z0-9_$]+):\s*\{/gm)].map((match) => match[1]);
+		return keys.find((key) => key !== 'old_skill') ?? '';
+	})();
+	check('技能 id 带上了武将拼音，不是序号式', /^diy_[a-z0-9]+_.+/.test(diyOwnSkill) && !/^diy_skill\d+$/.test(diyOwnSkill), diyOwnSkill);
 	check('角色被写进 character.js', diyCharacter.includes('diy_zhuangbaojia'), diyCharacter.slice(0, 120));
-	check('技能被写进 skill.js', diySkill.includes('diy_skill1') && diySkill.includes('old_skill'), diySkill.slice(0, 120));
-	check('文案被写进 translate.js', diyTranslate.includes('diy_skill1_info') && diyTranslate.includes('old_skill'));
+	check('技能被写进 skill.js', diyOwnSkill !== '' && diySkill.includes(`${diyOwnSkill}:`) && diySkill.includes('old_skill'), diySkill.slice(0, 120));
+	check('文案被写进 translate.js', diyTranslate.includes(`${diyOwnSkill}_info`) && diyTranslate.includes('old_skill'));
 	check('改动前的文件有备份', typeof installedInfo?.backupDir === 'string' && existsSync(join(installedInfo.backupDir, 'character.js')), String(installedInfo?.backupDir));
 	check('追加后括号仍然配对', __internal.balances(diyCharacter) && __internal.balances(diySkill) && __internal.balances(diyTranslate));
 	check(
@@ -425,7 +431,11 @@ try {
 	const overCharacter = readFileSync(join(diyDir, 'character.js'), 'utf8');
 	const overSkill = readFileSync(join(diyDir, 'skill.js'), 'utf8');
 	check('覆盖后角色 id 只出现一次', (overCharacter.match(/diy_zhuangbaojia\s*:/g) ?? []).length === 1, overCharacter.slice(0, 200));
-	check('覆盖后技能 id 只出现一次', (overSkill.match(/diy_skill1\s*:/g) ?? []).length === 1);
+	check(
+		'覆盖后技能 id 只出现一次',
+		diyOwnSkill !== '' && (overSkill.match(new RegExp(`${diyOwnSkill}\\s*:`, 'g')) ?? []).length === 1,
+		diyOwnSkill,
+	);
 	check('覆盖后旧技能还在', overSkill.includes('old_skill:'));
 	check('覆盖后文件仍能编译', __internal.parsesAsModule(overCharacter) && __internal.parsesAsModule(overSkill));
 
