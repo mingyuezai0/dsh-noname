@@ -206,6 +206,7 @@ if (pitfalls === null) {
 		['一个武将有主公技，结果整套技能都被标成主公技了', 'character-zhu-per-skill'],
 		['战绝显示此模式下不可用，游戏里看不到这个技能', 'api-viewas-card-key'],
 		['主公技在游戏里完全看不到，非主公就不显示', 'api-zhu-skill-hidden'],
+		['战绝使用后双方没有摸牌，写了 subSkill 的 trigger 却不触发', 'api-subskill-trigger-needs-group'],
 	];
 	for (const [question, expected] of cases) {
 		const hits = __internal.matchPitfalls(pitfalls, { description: question, limit: 6 }).map((entry) => entry.id);

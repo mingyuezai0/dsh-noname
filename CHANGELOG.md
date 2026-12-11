@@ -1,5 +1,51 @@
 # 更新日志
 
+## v1.5.5
+
+### 修复：战绝使用后双方没有摸牌
+
+根因是**`subSkill` 里的 `trigger` 默认不会注册**。引擎的 `addSkillTrigger` 调用 `game.expandSkills(skills)` 时没传 `subSkill=true`，只有 `group` 字段会被展开。所以战绝原有写法：
+
+```js
+subSkill: { draw: { trigger: { player: "useCardAfter" }, ... } }
+```
+
+`mingyue_liuchen_zhanjue_draw` 虽然进 `lib.skill`，但永远收不到触发，摸牌自然不发生。
+
+改成官方（`potqizhou` 同款）写法：子技能仍写在 `subSkill`，但父技能必须显式 `group` 挂载：
+
+```js
+group: ["<父id>_draw", "<父id>_fail", "<父id>_reset"],
+subSkill: { draw: { ... }, fail: { ... }, reset: { ... } }
+```
+
+`draw` 的 filter 也一并修正为 `event.skill === "<战绝id>"`（原来比的是旧 id）。
+
+### 死志拆分出「烈心」
+
+- **死志**（觉醒技）：进入濒死时回复至 1 体力、获得 3 点护甲，然后 `addSkills("...liexin")` 获得烈心。不再含决斗伤害逻辑。
+- **烈心**（独立锁定技）：`damageSource` + `card.name === "juedou"` + 对其他角色造成伤害 → 摸 X（已损失体力值），每回合限两次（`roundStart` 清零，标记「烈」显示次数）。
+- 角色初始技能表仍是三项；烈心靠觉醒获得（`ids.owned` 控制，避免开局自带）。
+
+### 「界」前缀
+
+生成的 `translate.js` 现在写**带前缀的显示名** + `_prefix` 键：
+
+```js
+mingyue_liuchen: "界刘谌",
+mingyue_liuchen_prefix: "界",
+```
+
+引擎 `slimNameHorizontal` 会把前缀拆出来交给 `get.prefixSpan` 渲染：`lib.namePrefix` 里有的前缀（界/谋/武/乐/神/族/晋…）自动用游戏自带图标配色，没有的退化为白色单字。`completeGeneratedPack` 补名字时也会带上前缀并补 `_prefix`。
+
+### 本机数据
+
+界刘谌已重装：`viewAs=juedou`、subSkill 正确 group 挂载、烈心独立、立绘 `.jpg`+`.png` 双份、显示名「界刘谌」。
+
+### 验证
+
+新增 `tools/check-engine-sim.mjs` 复刻引擎 `finishSkill` + `expandSkills`，断言 7 个子技能注册成功、4 条 group 能展开、战绝 draw 内容给双方摸牌；`selftest` / `router-test` / `packkeys-check` / `boot-smoke` 全绿。
+
 ## v1.5.4
 
 ### 修复：战绝「此模式下不可用」、勤王不显示、立绘缺失

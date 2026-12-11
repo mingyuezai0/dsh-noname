@@ -559,6 +559,19 @@ const ENTRIES = [
 		tags: ['prefix', 'names', 'translate', '显示名', '前缀', '谋'],
 	},
 	{
+		id: 'api-subskill-trigger-needs-group',
+		category: 'api',
+		title: 'subSkill 里的 trigger 不会自动注册，必须靠父技能 group 挂载',
+		severity: 'fatal',
+		symptom: '技能写了触发子技能（例如「使用决斗后双方各摸一张」），但游戏里完全不触发、也没报错，像没写一样。',
+		rootCause:
+			'引擎 addSkillTrigger 调用的是 `game.expandSkills(skills)`（没传第二个参数 subSkill=true），只有 `info.group` 会被展开。`subSkill` 里的子技能虽然被 finishSkill 注册进 lib.skill[父_子]，但没人把它加进玩家的技能列表，trigger 自然收不到。官方写法（如 potqizhou）是 subSkill 与 group 同时写。',
+		wrong: 'mingyue_x: {\n\tenable: "phaseUse",\n\tsubSkill: { draw: { trigger: { player: "useCardAfter" }, content() {...} } },\n}',
+		right: 'mingyue_x: {\n\tenable: "phaseUse",\n\tgroup: ["mingyue_x_draw"],          // ← 关键：显式挂载\n\tsubSkill: { draw: { trigger: { player: "useCardAfter" }, content() {...} } },\n}',
+		check: ['subSkill\\s*:\\s*\\{[\\s\\S]{0,200}?trigger'],
+		tags: ['subSkill', 'group', 'trigger', '不触发', '摸牌', 'expandSkills'],
+	},
+	{
 		id: 'character-zhu-per-skill',
 		category: 'character',
 		title: '主公技是「技能级」标记，别拿武将级的 isZhugong 去判每个技能',

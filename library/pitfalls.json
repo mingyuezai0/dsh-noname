@@ -1,6 +1,6 @@
 {
 	"version": 1,
-	"generatedAt": "2026-12-11T11:19:38.503Z",
+	"generatedAt": "2026-12-11T11:47:29.622Z",
 	"source": "无名杀「谋荀攸」开发过程中真实踩过的坑：报错、根因、正误写法与自检特征。参考库教怎么写，本库教别怎么写。",
 	"categories": [
 		{
@@ -31,7 +31,7 @@
 			"id": "api",
 			"name": "引擎 API 与字段",
 			"summary": "这个引擎没有的方法/字段，以及相似 API 的正确用法。",
-			"count": 9
+			"count": 10
 		},
 		{
 			"id": "install",
@@ -907,6 +907,27 @@
 				"显示名",
 				"前缀",
 				"谋"
+			]
+		},
+		{
+			"id": "api-subskill-trigger-needs-group",
+			"category": "api",
+			"title": "subSkill 里的 trigger 不会自动注册，必须靠父技能 group 挂载",
+			"severity": "fatal",
+			"symptom": "技能写了触发子技能（例如「使用决斗后双方各摸一张」），但游戏里完全不触发、也没报错，像没写一样。",
+			"rootCause": "引擎 addSkillTrigger 调用的是 `game.expandSkills(skills)`（没传第二个参数 subSkill=true），只有 `info.group` 会被展开。`subSkill` 里的子技能虽然被 finishSkill 注册进 lib.skill[父_子]，但没人把它加进玩家的技能列表，trigger 自然收不到。官方写法（如 potqizhou）是 subSkill 与 group 同时写。",
+			"wrong": "mingyue_x: {\n\tenable: \"phaseUse\",\n\tsubSkill: { draw: { trigger: { player: \"useCardAfter\" }, content() {...} } },\n}",
+			"right": "mingyue_x: {\n\tenable: \"phaseUse\",\n\tgroup: [\"mingyue_x_draw\"],          // ← 关键：显式挂载\n\tsubSkill: { draw: { trigger: { player: \"useCardAfter\" }, content() {...} } },\n}",
+			"check": [
+				"subSkill\\s*:\\s*\\{[\\s\\S]{0,200}?trigger"
+			],
+			"tags": [
+				"subSkill",
+				"group",
+				"trigger",
+				"不触发",
+				"摸牌",
+				"expandSkills"
 			]
 		},
 		{

@@ -1217,7 +1217,12 @@ function synthesizeFiles(form) {
 
 	translateLines.push('const translates = {');
 	translateLines.push(`\t${form.packName}: "${escapeJs(form.name)}包",`);
-	translateLines.push(`\t${form.characterId}: "${escapeJs(form.name)}",`);
+	// 显示名必须带上前缀（「界刘谌」），并单独给出 `<id>_prefix`：
+	// 引擎的 slimNameHorizontal 会按前缀把它拆出来交给 get.prefixSpan 渲染——
+	// lib.namePrefix 里有的前缀（界/谋/武/乐/神/族…）自动用游戏自带的图标样式，
+	// 没有的则退化成白字单字显示。两处都不写，前缀就完全不会出现。
+	const displayName = form.prefix === '' ? form.name : `${form.prefix}${form.name}`;
+	translateLines.push(`\t${form.characterId}: "${escapeJs(displayName)}",`);
 	if (form.prefix !== '') translateLines.push(`\t${form.characterId}_prefix: "${escapeJs(form.prefix)}",`);
 	for (const skill of form.skills) {
 		const synthesized = synthesizeSkill(form, skill, []);
@@ -2745,11 +2750,22 @@ function completeGeneratedPack(dir, record, backupDir) {
 		if (isFile(file)) {
 			const text = readFileSync(file, 'utf8');
 			if (!hasKey(text, characterId)) {
-				const line = `\t${characterId}: ${JSON.stringify(name)},`;
+				// 补显示名时也要带上前缀，否则游戏里只显示「刘谌」而不是「界刘谌」。
+				const displayName = form.prefix === '' ? name : `${form.prefix}${name}`;
+				const line = `\t${characterId}: ${JSON.stringify(displayName)},`;
 				const next = addObjectEntries(text, line, entryIndent(text));
 				if (balances(next) && parsesAsModule(next)) {
 					save('translate.js', next, text);
-					steps.push(`translate.js 补上了武将名 ${characterId}（缺了会显示裸 id）`);
+					steps.push(`translate.js 补上了武将名 ${characterId}（含前缀「${form.prefix}」，缺了会显示裸 id）`);
+				}
+				if (form.prefix !== '' && !hasKey(text, `${characterId}_prefix`)) {
+					const after = readFileSync(file, 'utf8');
+					const prefixLine = `\t${characterId}_prefix: ${JSON.stringify(form.prefix)},`;
+					const patched = addObjectEntries(after, prefixLine, entryIndent(after));
+					if (balances(patched) && parsesAsModule(patched)) {
+						save('translate.js', patched, after);
+						steps.push(`translate.js 补上了 ${characterId}_prefix（游戏自带该前缀时用图标，否则显示单字）`);
+					}
 				}
 			}
 		}
