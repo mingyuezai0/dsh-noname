@@ -49,13 +49,13 @@
 
 ## 易错库（与参考库并列）
 
-`library/pitfalls.json`：把「谋荀攸」「谋张辽」「界刘谌」开发过程中真实踩过的坑按 **10 类 / 59 条**归纳，每条都带症状、根因、错误写法、正确写法与自检正则。
+`library/pitfalls.json`：把「谋荀攸」「谋张辽」「界刘谌」开发过程中真实踩过的坑按 **10 类 / 60 条**归纳，每条都带症状、根因、错误写法、正确写法与自检正则。
 
 | 分类 | 条数 | 典型事故 |
 | --- | --- | --- |
 | 事件与触发时机 | 9 | `cardsDiscardAfter` 触发时 `event.name` 是 `cardsDiscard`；`getGlobalHistory("cardsDiscard")` 这个键不存在；`useCardToPlayer` 没有 `event.target` |
 | 标记与显示 | 7 | 标记必须由带 `marktext` 的技能持有；标记牌的字取自 `<id>_bg`；`mark: true` 才常显；数量要自己封顶 |
-| 角色技能表与派生 | 6 | 派生技（狂澜）写进 `character.skills` → 开局自带、依赖判断全失效；武将必须登记 `characterSort` |
+| 角色技能表与派生 | 7 | 派生技（狂澜）写进 `character.skills` → 开局自带；武将必须登记 `characterSort`；主公技是技能级 `zhuSkill`，别拿武将级 `isZhugong` 判每个技能 |
 | 计数与状态 | 6 | 按弃牌堆总量计数必须记基线；逐张去重要打在牌上；重算式要幂等；觉醒只执行一次 |
 | 引擎 API 与字段 | 7 | 没有 `nullifiedTargets`；`cardimage` 必须是卡牌键；`index.js` 键名 `pinyin` 会崩 `loadCharacter`；`cost` 里用 `content` 才声明的 `skillId` 会 `ReferenceError` |
 | 安装与文件拼接 | 11 | 追加时补逗号、translate 一行一条、覆盖按 id 删旧、只改源码不改 `dist` 就永远看不到、浏览器要强刷、`characterSort` 只管分组、技能 id 不能序号化（同包必撞车）、追加安装要先查完全部冲突再写文件、`<包名>_default` 不能拼进目标包 |

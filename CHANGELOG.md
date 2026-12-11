@@ -1,5 +1,31 @@
 # 更新日志
 
+## v1.5.3
+
+### 修复：主公技判定用了武将级标记
+
+`synthesizeSkill` 里写的是：
+
+```js
+const isZhu = cats.includes('zhu') || form.isZhugong;
+```
+
+`form.isZhugong` 是**武将级**标记（表示「这个武将带主公技」），`zhuSkill: true` 是**技能级**字段。用武将级标记遍历技能，会让整套技能都带上 `zhuSkill: true` —— 刘谌的「勤王」是主公技没错，但「战绝」（普通技）和「死志」（觉醒技）也被一起标成了主公技。
+
+改成只认技能自己勾的 `zhu` 类别：
+
+```js
+const isZhu = cats.includes('zhu');   // 武将级 isZhugong 由「有任意 zhu 技能」推导，不反过来用
+```
+
+### 易错库 60 条
+
+新增 `character-zhu-per-skill`（high），按描述与代码两条路都能命中；`selftest` 增加对应检索与代码体检断言。
+
+### 核实（本机）
+
+明月扩展里已装的刘谌本来就是对的（`勤王 zhu=true`、`战绝 zhu=false`、`死志 zhu=false`，源码与 `dist` 一致），这次修的是**生成路径**——下次生成带主公技的武将不会再污染其它技能。
+
 ## v1.5.2
 
 ### 修复：「界刘谌」安装失败（技能 id 撞车）

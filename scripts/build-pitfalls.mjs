@@ -521,6 +521,19 @@ const ENTRIES = [
 		tags: ['prefix', 'names', 'translate', '显示名', '前缀', '谋'],
 	},
 	{
+		id: 'character-zhu-per-skill',
+		category: 'character',
+		title: '主公技是「技能级」标记，别拿武将级的 isZhugong 去判每个技能',
+		severity: 'high',
+		symptom: '一个武将有主公技，结果整套技能都被标成主公技；游戏里「战绝」「死志」也显示成主公技，或只有主公在场时才能用。',
+		rootCause:
+			'`form.isZhugong` / `character.isZhugong` 表示「这个武将带不带主公技」，是武将级标记；`zhuSkill: true` 是写在具体技能上的技能级字段。用武将级标记去遍历技能，会给每个技能都加上 `zhuSkill: true`。',
+		wrong: 'for (const skill of form.skills) {\n\tconst isZhu = skill.categories.includes("zhu") || form.isZhugong;\n\tif (isZhu) lines.push("\\t\\tzhuSkill: true,");\n}',
+		right: '// 只认这个技能自己勾的类别\nconst isZhu = skill.categories.includes("zhu");\nif (isZhu) lines.push("\\t\\tzhuSkill: true,");\n// character 上的 isZhugong 由「有任意一个 zhu 技能」推导，不反过来用',
+		check: ['isZhugong\\s*\\|\\|', '\\|\\|\\s*form\\.isZhugong'],
+		tags: ['zhuSkill', 'isZhugong', '主公技', '技能级', '武将级', '类别'],
+	},
+	{
 		id: 'verify-cost-stub',
 		category: 'verify',
 		title: '装进游戏之前，用桩对象把 cost / content 跑一遍',

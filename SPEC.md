@@ -162,7 +162,7 @@ library/pitfalls.json  # 易错库（与参考库并列分发）
 
 - `check` 只用于「排序 + 体检」：命中说明这段代码很可能踩了这个坑；条目描述的是*要求*而非 bug 时（例如 `marktext`），命中只是提示，不应当作错误。
 - 检索打分：`description` 与 `tags`/`title`/`symptom`/`rootCause` 的 bigram 重合 + `tags` 关键词命中 + `code` 正则命中（权重最高）。
-- 条数要求：`selftest` 断言 ≥ 40 条、≥ 8 类、分类计数与条目数一致、关键条目可被检索（含 `install-skill-id-collision`、`install-pack-group-key` 与「序号式技能 id」的代码体检）。
+- 条数要求：`selftest` 断言 ≥ 40 条、≥ 8 类、分类计数与条目数一致、关键条目可被检索（含 `install-skill-id-collision`、`install-pack-group-key`、`character-zhu-per-skill` 与「序号式技能 id」「武将级 isZhugong 误判」的代码体检）。
 
 ### 技能 id 命名契约（`normalizeForm`）
 

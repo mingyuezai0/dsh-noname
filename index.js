@@ -1072,7 +1072,10 @@ function synthesizeSkill(form, skill, matched) {
 	const actions = inferActions(skill.description);
 	const trigger = inferTrigger(skill.description);
 	const isLock = cats.includes('lock');
-	const isZhu = cats.includes('zhu') || form.isZhugong;
+	// 主公技只看这个技能自己有没有勾 zhu。`form.isZhugong` 是「这个武将带不带主公技」
+	// 的武将级标记，拿它来判每个技能会把整套技能都写成 zhuSkill: true
+	// （刘谌的「战绝」「死志」就这么被误标成主公技）。
+	const isZhu = cats.includes('zhu');
 	const isAwake = cats.includes('awake');
 	const isLimited = cats.includes('limited');
 	const isConvert = cats.includes('convert');
